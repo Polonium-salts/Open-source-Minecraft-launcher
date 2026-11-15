@@ -14,6 +14,7 @@ pub mod multiplayer;
 mod net;
 pub mod platform;
 pub mod search_i18n;
+pub mod storage;
 
 use crate::bridge::{AppHandle, State};
 use minecraft::{
@@ -202,39 +203,24 @@ fn emit_progress(app: &AppHandle) -> ProgressFn {
 }
 
 pub fn default_root_path() -> PathBuf {
-    if let Ok(game_dir) = std::env::var("OSML_GAME_DIR") {
-        let trimmed = game_dir.trim();
-        if !trimmed.is_empty() {
-            return PathBuf::from(trimmed);
-        }
-    }
-    if let Ok(launcher_dir) = std::env::var("OSML_LAUNCHER_DIR") {
-        let trimmed = launcher_dir.trim();
-        if !trimmed.is_empty() {
-            return PathBuf::from(trimmed).join(".minecraft");
-        }
-    }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(parent) = exe.parent() {
-            if parent.file_name().and_then(|n| n.to_str()) == Some("core") {
-                if let Some(grandparent) = parent.parent() {
-                    if grandparent.file_name().and_then(|n| n.to_str()) == Some("resources") {
-                        if let Some(app_root) = grandparent.parent() {
-                            return app_root.join(".minecraft");
-                        }
-                    }
-                    return grandparent.join(".minecraft");
-                }
-            }
-            return parent.join(".minecraft");
-        }
-    }
-    PathBuf::from(".minecraft")
+    let paths = storage::paths::PathService::from_env();
+    let configured = storage::config::ConfigStore::new(&paths)
+        .load()
+        .ok()
+        .map(|cfg| cfg.game_data_root)
+        .filter(|s| !s.is_empty());
+    paths.game_data_root(configured.as_deref())
 }
 
 pub fn default_root(_app: &AppHandle) -> Result<PathBuf, String> {
+    let paths = storage::paths::PathService::from_env();
+    let _ = paths.ensure_launcher_skeleton();
     let root = default_root_path();
-    let _ = std::fs::create_dir_all(&root);
+    if storage::paths::is_layered_game_data(&root) {
+        let _ = paths.ensure_game_data_skeleton(&root);
+    } else {
+        let _ = std::fs::create_dir_all(&root);
+    }
     Ok(root)
 }
 
@@ -412,6 +398,242 @@ async fn fetch_home_page(url: String) -> Result<String, String> {
         return Err("主页内容超过 4 MB，已停止加载".to_string());
     }
     Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+// ---------------------------------------------------------------------------
+// Layered storage, instances, backup & migration commands
+// ---------------------------------------------------------------------------
+
+fn get_paths_info(configured_root: Option<String>) -> Result<storage::paths::PathsInfo, String> {
+    let paths = storage::paths::PathService::from_env();
+    paths.ensure_launcher_skeleton()?;
+    let cfg_root = configured_root.or_else(|| {
+        storage::config::ConfigStore::new(&paths)
+            .load()
+            .ok()
+            .map(|c| c.game_data_root)
+            .filter(|s| !s.is_empty())
+    });
+    let game_root = paths.game_data_root(cfg_root.as_deref());
+    if storage::paths::is_layered_game_data(&game_root) {
+        let _ = paths.ensure_game_data_skeleton(&game_root);
+    }
+    Ok(paths.info(cfg_root.as_deref()))
+}
+
+fn open_data_dir_cmd(path: String) -> Result<(), String> {
+    let native = storage::paths::to_native_path(&path);
+    storage::paths::open_data_dir(&native)
+}
+
+fn detect_external_game_dir_cmd(
+    path: String,
+) -> Result<storage::paths::ExternalGameDirProbe, String> {
+    let native = storage::paths::to_native_path(&path);
+    Ok(storage::paths::detect_external_game_dir(&native))
+}
+
+fn check_dir_permissions_cmd(
+    path: String,
+) -> Result<storage::permissions::DirectoryPermissionReport, String> {
+    let native = storage::paths::to_native_path(&path);
+    Ok(storage::permissions::check_directory_access(&native))
+}
+
+fn load_launcher_settings() -> Result<storage::config::LauncherConfig, String> {
+    let paths = storage::paths::PathService::from_env();
+    paths.ensure_launcher_skeleton()?;
+    storage::config::ConfigStore::new(&paths).load()
+}
+
+fn save_launcher_settings(
+    settings: storage::config::LauncherConfig,
+) -> Result<storage::config::LauncherConfig, String> {
+    let paths = storage::paths::PathService::from_env();
+    paths.ensure_launcher_skeleton()?;
+    storage::config::ConfigStore::new(&paths).save(settings)
+}
+
+fn list_instances(root: Option<String>) -> Result<Vec<storage::instances::InstanceMeta>, String> {
+    let paths = storage::paths::PathService::from_env();
+    paths.ensure_launcher_skeleton()?;
+    let game_root = root
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| storage::paths::to_native_path(&s))
+        .unwrap_or_else(default_root_path);
+    storage::instances::InstanceManager::new(&paths, game_root).list_instances()
+}
+
+fn create_instance(
+    root: Option<String>,
+    request: storage::instances::CreateInstanceRequest,
+) -> Result<storage::instances::InstanceMeta, String> {
+    let paths = storage::paths::PathService::from_env();
+    paths.ensure_launcher_skeleton()?;
+    let game_root = root
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| storage::paths::to_native_path(&s))
+        .unwrap_or_else(default_root_path);
+    if storage::paths::is_layered_game_data(&game_root) {
+        paths.ensure_game_data_skeleton(&game_root)?;
+    }
+    storage::instances::InstanceManager::new(&paths, game_root).create_instance(request)
+}
+
+fn rename_instance(
+    root: Option<String>,
+    id: String,
+    new_name: String,
+) -> Result<storage::instances::InstanceMeta, String> {
+    let paths = storage::paths::PathService::from_env();
+    let game_root = root
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| storage::paths::to_native_path(&s))
+        .unwrap_or_else(default_root_path);
+    storage::instances::InstanceManager::new(&paths, game_root).rename_instance(&id, &new_name)
+}
+
+fn delete_instance(root: Option<String>, id: String) -> Result<(), String> {
+    let paths = storage::paths::PathService::from_env();
+    let game_root = root
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| storage::paths::to_native_path(&s))
+        .unwrap_or_else(default_root_path);
+    storage::instances::InstanceManager::new(&paths, game_root).delete_instance(&id)
+}
+
+fn set_instance_game_dir(
+    root: Option<String>,
+    id: String,
+    game_dir: String,
+) -> Result<storage::instances::InstanceMeta, String> {
+    let paths = storage::paths::PathService::from_env();
+    let game_root = root
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| storage::paths::to_native_path(&s))
+        .unwrap_or_else(default_root_path);
+    storage::instances::InstanceManager::new(&paths, game_root)
+        .set_instance_game_dir(&id, &game_dir)
+}
+
+fn export_instance_cmd(
+    root: Option<String>,
+    id: String,
+    dest_zip: String,
+) -> Result<storage::backup::BackupResult, String> {
+    let paths = storage::paths::PathService::from_env();
+    let game_root = root
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| storage::paths::to_native_path(&s))
+        .unwrap_or_else(default_root_path);
+    storage::backup::InstanceExporter::export_instance(
+        &paths,
+        &game_root,
+        &id,
+        &storage::paths::to_native_path(&dest_zip),
+    )
+}
+
+fn import_instance_cmd(
+    root: Option<String>,
+    src_zip: String,
+    name: Option<String>,
+) -> Result<storage::instances::InstanceMeta, String> {
+    let paths = storage::paths::PathService::from_env();
+    paths.ensure_launcher_skeleton()?;
+    let game_root = root
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| storage::paths::to_native_path(&s))
+        .unwrap_or_else(default_root_path);
+    if storage::paths::is_layered_game_data(&game_root) {
+        paths.ensure_game_data_skeleton(&game_root)?;
+    }
+    storage::backup::InstanceExporter::import_instance(
+        &paths,
+        &game_root,
+        &storage::paths::to_native_path(&src_zip),
+        name.as_deref(),
+    )
+}
+
+fn backup_launcher_cmd(dest_zip: String) -> Result<storage::backup::BackupResult, String> {
+    let paths = storage::paths::PathService::from_env();
+    storage::backup::BackupService::backup_launcher(
+        &paths,
+        &storage::paths::to_native_path(&dest_zip),
+    )
+}
+
+fn backup_instance_cmd(
+    root: Option<String>,
+    id: String,
+    dest_zip: String,
+) -> Result<storage::backup::BackupResult, String> {
+    let paths = storage::paths::PathService::from_env();
+    let game_root = root
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| storage::paths::to_native_path(&s))
+        .unwrap_or_else(default_root_path);
+    storage::backup::BackupService::backup_instance(
+        &paths,
+        &game_root,
+        &id,
+        &storage::paths::to_native_path(&dest_zip),
+    )
+}
+
+fn backup_all_cmd(
+    root: Option<String>,
+    dest_zip: String,
+    include_shared: Option<bool>,
+) -> Result<storage::backup::BackupResult, String> {
+    let paths = storage::paths::PathService::from_env();
+    let game_root = root
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| storage::paths::to_native_path(&s))
+        .unwrap_or_else(default_root_path);
+    storage::backup::BackupService::backup_all(
+        &paths,
+        &game_root,
+        &storage::paths::to_native_path(&dest_zip),
+        include_shared.unwrap_or(false),
+    )
+}
+
+fn restore_backup_cmd(
+    root: Option<String>,
+    src_zip: String,
+) -> Result<storage::backup::RestoreResult, String> {
+    let paths = storage::paths::PathService::from_env();
+    paths.ensure_launcher_skeleton()?;
+    let game_root = root
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| storage::paths::to_native_path(&s))
+        .unwrap_or_else(default_root_path);
+    storage::backup::RestoreService::restore_backup(
+        &paths,
+        &game_root,
+        &storage::paths::to_native_path(&src_zip),
+    )
+}
+
+fn migrate_game_data_cmd(
+    app: AppHandle,
+    old_root: Option<String>,
+    new_root: String,
+) -> Result<storage::backup::MigrationResult, String> {
+    let paths = storage::paths::PathService::from_env();
+    let game_running = {
+        let state = app.state::<GameState>();
+        let guard = state.child.lock().unwrap_or_else(|e| e.into_inner());
+        guard.is_some()
+    };
+    let old = old_root
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| storage::paths::to_native_path(&s))
+        .unwrap_or_else(default_root_path);
+    let new = storage::paths::to_native_path(&new_root);
+    storage::backup::MigrationService::migrate_game_data(&paths, &old, &new, game_running)
 }
 
 #[cfg(test)]
@@ -1586,7 +1808,7 @@ fn cleanup_install_cache_sync(target: ActiveInstallTarget) {
             instance_id,
             was_already_installed,
         } => {
-            let instance_dir = root.join("versions").join(&instance_id);
+            let instance_dir = storage::paths::shared_versions_dir(&root).join(&instance_id);
             if instance_dir.exists() {
                 if !was_already_installed {
                     remove_dir_all_with_retry(&instance_dir);
@@ -1594,8 +1816,8 @@ fn cleanup_install_cache_sync(target: ActiveInstallTarget) {
                     cleanup_partial_files(&instance_dir, false);
                 }
             }
-            cleanup_partial_files(&root.join("libraries"), true);
-            cleanup_partial_files(&root.join("assets"), true);
+            cleanup_partial_files(&storage::paths::shared_libraries_dir(&root), true);
+            cleanup_partial_files(&storage::paths::shared_assets_dir(&root), true);
             cleanup_partial_files(&root.join("meta").join("installers"), true);
         }
         ActiveInstallTarget::Bedrock {
@@ -2382,11 +2604,10 @@ fn import_bedrock_world_file(
 
 /// Signed-in Microsoft account data lives with the launcher, not inside a game
 /// root, so changing roots does not sign the user out.
-fn account_dir(app: &AppHandle) -> Result<PathBuf, String> {
-    app.path()
-        .app_config_dir()
-        .or_else(|_| app.path().app_data_dir())
-        .map_err(|error| format!("无法定位启动器数据目录: {error}"))
+fn account_dir(_app: &AppHandle) -> Result<PathBuf, String> {
+    let paths = storage::paths::PathService::from_env();
+    let _ = paths.ensure_launcher_skeleton();
+    Ok(paths.launcher_data().to_path_buf())
 }
 
 async fn ms_login_begin(client_id: Option<String>) -> Result<auth::DeviceCodeInfo, String> {

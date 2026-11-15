@@ -1,7 +1,7 @@
 {
   "name": "open-source-minecraft-launcher",
   "private": true,
-  "version": "0.1.7",
+  "version": "0.1.9",
   "license": "GPL-3.0-or-later",
   "type": "module",
   "sideEffects": [
@@ -27,7 +27,10 @@
     "package:win": "node scripts/package.mjs --platform win",
     "package:mac": "node scripts/package.mjs --platform mac",
     "package:linux": "node scripts/package.mjs --platform linux",
-    "package:ota": "node scripts/package.mjs --ota-only"
+    "package:ota": "node scripts/package.mjs --ota-only",
+    "chromium:check": "node scripts/build-chromium.mjs --check",
+    "chromium:build": "node scripts/build-chromium.mjs",
+    "package:custom": "node scripts/package.mjs --build-chromium"
   },
   "dependencies": {},
   "devDependencies": {

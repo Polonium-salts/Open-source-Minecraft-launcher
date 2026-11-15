@@ -467,7 +467,7 @@ fn rules_allow(rules: &[Rule], features: &HashMap<String, bool>) -> bool {
 // ---------------------------------------------------------------------------
 
 fn versions_dir(root: &Path) -> PathBuf {
-    root.join("versions")
+    crate::storage::paths::shared_versions_dir(root)
 }
 
 fn version_dir(root: &Path, id: &str) -> PathBuf {
@@ -475,11 +475,11 @@ fn version_dir(root: &Path, id: &str) -> PathBuf {
 }
 
 fn assets_dir(root: &Path) -> PathBuf {
-    root.join("assets")
+    crate::storage::paths::shared_assets_dir(root)
 }
 
 fn libraries_dir(root: &Path) -> PathBuf {
-    root.join("libraries")
+    crate::storage::paths::shared_libraries_dir(root)
 }
 
 fn safe_version_id(id: &str) -> Result<(), String> {
@@ -4599,17 +4599,7 @@ fn build_launch_spec(
     }
 
     let version_isolation = request.version_isolation.as_deref().unwrap_or("all");
-    let target_game_dir = match version_isolation {
-        "none" => root.to_path_buf(),
-        "modded" => {
-            if is_modded_version(version) {
-                instance_dir.clone()
-            } else {
-                root.to_path_buf()
-            }
-        }
-        _ => instance_dir.clone(), // "all"
-    };
+    let target_game_dir = resolve_java_game_dir(root, &version.id, Some(version_isolation));
 
     let window_size_mode = request.window_size.as_deref().unwrap_or("default");
     let mut features = HashMap::new();
@@ -5556,7 +5546,7 @@ pub struct JavaModItem {
 /// shared `<root>/mods` folder, because the game only reads the mods folder of
 /// the game directory it is launched with.
 pub fn resolve_java_mods_dir(root: &Path, version_id: &str) -> PathBuf {
-    root.join("versions").join(version_id).join("mods")
+    resolve_java_game_dir(root, version_id, None).join("mods")
 }
 
 /// Drop the launcher's old shared `mods` folder once it is empty.
@@ -5583,7 +5573,7 @@ pub fn get_java_mods(root: &Path, version_id: &str) -> Result<Vec<JavaModItem>, 
     let mut seen_files = HashSet::new();
 
     prune_legacy_global_mods(root);
-    let dirs = [root.join("versions").join(version_id).join("mods")];
+    let dirs = [resolve_java_mods_dir(root, version_id)];
 
     for dir in &dirs {
         if !dir.is_dir() {
@@ -6171,7 +6161,7 @@ pub fn install_java_mod_file(
         .to_string_lossy()
         .to_string();
 
-    let target_dir = root.join("versions").join(version_id).join("mods");
+    let target_dir = resolve_java_mods_dir(root, version_id);
     std::fs::create_dir_all(&target_dir).map_err(|e| format!("创建模组目录失败: {e}"))?;
 
     let dest = target_dir.join(&file_name);
@@ -6194,7 +6184,18 @@ pub fn install_java_mod_file(
 /// Game directory Java reads for this instance, mirroring the launch code.
 pub fn resolve_java_game_dir(root: &Path, version_id: &str, isolation: Option<&str>) -> PathBuf {
     let root = net::absolute_path(root);
-    let instance = root.join("versions").join(version_id);
+    let paths = crate::storage::paths::PathService::from_env();
+    let mgr = crate::storage::instances::InstanceManager::new(&paths, root.clone());
+    if let Some(custom_dir) = mgr.resolve_game_dir_for(version_id) {
+        return custom_dir;
+    }
+
+    let ver_dir = version_dir(&root, version_id);
+    let instance = if crate::storage::paths::is_layered_game_data(&root) {
+        crate::storage::paths::default_instances_dir(&root).join(version_id)
+    } else {
+        ver_dir.clone()
+    };
     match isolation
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -6202,7 +6203,7 @@ pub fn resolve_java_game_dir(root: &Path, version_id: &str, isolation: Option<&s
     {
         "none" => root,
         "modded" => {
-            if version_dir_is_modded(&instance) {
+            if version_dir_is_modded(&ver_dir) {
                 instance
             } else {
                 root

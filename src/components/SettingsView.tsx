@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { open } from "@/lib/desktop";
+import { getPathsInfo, openDataDir, type PathsInfo } from "@/lib/paths";
+import { backupAll, backupLauncher, migrateGameData, restoreBackup } from "@/lib/instances";
 import {
   AlertCircle,
   Boxes,
@@ -411,6 +413,98 @@ export function SettingsView({
 
   const [scanning, setScanning] = useState(false);
   const [rootDraft, setRootDraft] = useState(settings.gameRoot);
+  const [pathsInfo, setPathsInfo] = useState<PathsInfo | null>(null);
+  const [storageBusy, setStorageBusy] = useState(false);
+  const [storageNotice, setStorageNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    void getPathsInfo(settings.gameRoot || undefined).then((info) => {
+      if (alive && info) setPathsInfo(info);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [settings.gameRoot]);
+
+  const handleMigrateGameData = async () => {
+    const picked = await open({
+      title: "选择新的游戏数据根目录 (game-data)",
+      directory: true,
+      defaultPath: settings.gameRoot || undefined,
+    });
+    if (typeof picked !== "string" || !picked) return;
+    setStorageBusy(true);
+    setStorageNotice(null);
+    try {
+      const res = await migrateGameData(picked, settings.gameRoot || undefined);
+      onChange({ gameRoot: res.newRoot });
+      setStorageNotice(`已迁移 ${res.copiedFiles} 个文件到 ${res.newRoot}`);
+    } catch (err) {
+      setStorageNotice(`迁移失败: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setStorageBusy(false);
+    }
+  };
+
+  const handleBackupLauncher = async () => {
+    const picked = await open({
+      title: "选择启动器备份保存目录",
+      directory: true,
+    });
+    if (typeof picked !== "string" || !picked) return;
+    setStorageBusy(true);
+    setStorageNotice(null);
+    try {
+      const dest = joinPath(picked, `launcher-backup-${Date.now()}.zip`);
+      const res = await backupLauncher(dest);
+      setStorageNotice(`已备份启动器配置与注册表 (${res.fileCount} 个文件): ${res.archivePath}`);
+    } catch (err) {
+      setStorageNotice(`备份失败: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setStorageBusy(false);
+    }
+  };
+
+  const handleBackupAll = async () => {
+    const picked = await open({
+      title: "选择全量备份保存目录",
+      directory: true,
+    });
+    if (typeof picked !== "string" || !picked) return;
+    setStorageBusy(true);
+    setStorageNotice(null);
+    try {
+      const dest = joinPath(picked, `minecraft-full-backup-${Date.now()}.zip`);
+      const res = await backupAll(dest, false, settings.gameRoot || undefined);
+      setStorageNotice(`已完成全量备份 (${res.fileCount} 个文件): ${res.archivePath}`);
+    } catch (err) {
+      setStorageNotice(`全量备份失败: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setStorageBusy(false);
+    }
+  };
+
+  const handleRestoreBackup = async () => {
+    const picked = await open({
+      title: "选择要恢复的备份压缩包 (.zip)",
+      directory: false,
+      filters: [{ name: "Backup Zip", extensions: ["zip"] }],
+    });
+    if (typeof picked !== "string" || !picked) return;
+    setStorageBusy(true);
+    setStorageNotice(null);
+    try {
+      const res = await restoreBackup(picked, settings.gameRoot || undefined);
+      setStorageNotice(
+        `已恢复 ${res.restoredFiles} 个文件，合并 ${res.mergedInstances} 个实例`,
+      );
+    } catch (err) {
+      setStorageNotice(`恢复失败: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setStorageBusy(false);
+    }
+  };
   const [skinCollapsed, setSkinCollapsed] = useState(false);
   const [sourceProbes, setSourceProbes] = useState<DownloadSourceProbe[] | null>(null);
   const [probingSources, setProbingSources] = useState(false);
@@ -1355,23 +1449,50 @@ export function SettingsView({
                   </Button>
                 </div>
                 <p className="mt-1 text-[10px] text-muted-foreground">
-                  默认保存在与启动器主程序同一目录下的 .minecraft 文件夹中
+                  默认保存在启动器同目录下的 game-data/ 文件夹中（共享层 shared/ + 实例层 instances/）
                 </p>
+                {pathsInfo?.sandbox && (
+                  <p className="mt-1 rounded border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-[10px] text-amber-300">
+                    检测到 {pathsInfo.sandbox} 沙盒环境，实际数据路径受沙盒隔离限制，请通过右侧“打开”按钮定位。
+                  </p>
+                )}
               </Field>
 
               <div className="space-y-2">
+                {pathsInfo && (
+                  <div className="flex items-center justify-between rounded-lg border border-border/50 bg-muted/15 p-2.5">
+                    <div className="min-w-0">
+                      <p className="text-[11px] font-medium text-foreground">启动器数据 (launcher-data)</p>
+                      <p className="truncate font-mono text-[9px] text-muted-foreground">
+                        {pathsInfo.launcherData}
+                      </p>
+                    </div>
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      className="h-6 shrink-0 gap-1 text-[10px]"
+                      onClick={() => void openDataDir(pathsInfo.launcherData)}
+                    >
+                      <FolderOpen className="size-3 text-primary" />
+                      打开
+                    </Button>
+                  </div>
+                )}
+
                 <div className="flex items-center justify-between rounded-lg border border-border/50 bg-muted/15 p-2.5">
                   <div className="min-w-0">
-                    <p className="text-[11px] font-medium text-foreground">版本目录 (versions)</p>
+                    <p className="text-[11px] font-medium text-foreground">共享版本 (shared/versions)</p>
                     <p className="truncate font-mono text-[9px] text-muted-foreground">
-                      {joinPath(settings.gameRoot, "versions")}
+                      {pathsInfo?.sharedVersions ?? joinPath(settings.gameRoot, "shared/versions")}
                     </p>
                   </div>
                   <Button
                     variant="ghost"
                     size="xs"
                     className="h-6 shrink-0 gap-1 text-[10px]"
-                    onClick={() => onOpenFolder(joinPath(settings.gameRoot, "versions"))}
+                    onClick={() =>
+                      onOpenFolder(pathsInfo?.sharedVersions ?? joinPath(settings.gameRoot, "versions"))
+                    }
                   >
                     <FolderOpen className="size-3 text-primary" />
                     打开
@@ -1380,16 +1501,18 @@ export function SettingsView({
 
                 <div className="flex items-center justify-between rounded-lg border border-border/50 bg-muted/15 p-2.5">
                   <div className="min-w-0">
-                    <p className="text-[11px] font-medium text-foreground">资源对象 (assets)</p>
+                    <p className="text-[11px] font-medium text-foreground">共享资源 (shared/assets)</p>
                     <p className="truncate font-mono text-[9px] text-muted-foreground">
-                      {joinPath(settings.gameRoot, "assets")}
+                      {pathsInfo?.sharedAssets ?? joinPath(settings.gameRoot, "shared/assets")}
                     </p>
                   </div>
                   <Button
                     variant="ghost"
                     size="xs"
                     className="h-6 shrink-0 gap-1 text-[10px]"
-                    onClick={() => onOpenFolder(joinPath(settings.gameRoot, "assets"))}
+                    onClick={() =>
+                      onOpenFolder(pathsInfo?.sharedAssets ?? joinPath(settings.gameRoot, "assets"))
+                    }
                   >
                     <FolderOpen className="size-3 text-primary" />
                     打开
@@ -1398,21 +1521,85 @@ export function SettingsView({
 
                 <div className="flex items-center justify-between rounded-lg border border-border/50 bg-muted/15 p-2.5">
                   <div className="min-w-0">
-                    <p className="text-[11px] font-medium text-foreground">依赖库 (libraries)</p>
+                    <p className="text-[11px] font-medium text-foreground">共享依赖库 (shared/libraries)</p>
                     <p className="truncate font-mono text-[9px] text-muted-foreground">
-                      {joinPath(settings.gameRoot, "libraries")}
+                      {pathsInfo?.sharedLibraries ?? joinPath(settings.gameRoot, "shared/libraries")}
                     </p>
                   </div>
                   <Button
                     variant="ghost"
                     size="xs"
                     className="h-6 shrink-0 gap-1 text-[10px]"
-                    onClick={() => onOpenFolder(joinPath(settings.gameRoot, "libraries"))}
+                    onClick={() =>
+                      onOpenFolder(pathsInfo?.sharedLibraries ?? joinPath(settings.gameRoot, "libraries"))
+                    }
                   >
                     <FolderOpen className="size-3 text-primary" />
                     打开
                   </Button>
                 </div>
+
+                <div className="flex items-center justify-between rounded-lg border border-border/50 bg-muted/15 p-2.5">
+                  <div className="min-w-0">
+                    <p className="text-[11px] font-medium text-foreground">实例目录 (instances)</p>
+                    <p className="truncate font-mono text-[9px] text-muted-foreground">
+                      {pathsInfo?.instancesDir ?? joinPath(settings.gameRoot, "instances")}
+                    </p>
+                  </div>
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    className="h-6 shrink-0 gap-1 text-[10px]"
+                    onClick={() =>
+                      onOpenFolder(pathsInfo?.instancesDir ?? joinPath(settings.gameRoot, "instances"))
+                    }
+                  >
+                    <FolderOpen className="size-3 text-primary" />
+                    打开
+                  </Button>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="h-8 text-[11px]"
+                    disabled={storageBusy}
+                    onClick={() => void handleMigrateGameData()}
+                  >
+                    迁移游戏数据
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="h-8 text-[11px]"
+                    disabled={storageBusy}
+                    onClick={() => void handleBackupLauncher()}
+                  >
+                    备份启动器数据
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="h-8 text-[11px]"
+                    disabled={storageBusy}
+                    onClick={() => void handleBackupAll()}
+                  >
+                    全量备份
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="h-8 text-[11px]"
+                    disabled={storageBusy}
+                    onClick={() => void handleRestoreBackup()}
+                  >
+                    恢复备份
+                  </Button>
+                </div>
+                {storageNotice && (
+                  <p className="text-[10px] text-muted-foreground">{storageNotice}</p>
+                )}
               </div>
             </SettingsSection>
 
@@ -2969,7 +3156,7 @@ export function SettingsView({
                     <p className="text-[12px] font-medium text-foreground">
                       当前版本{" "}
                       <span className="font-mono">
-                        v{updateInfo?.currentVersion ?? systemInfo?.launcherVersion ?? "0.1.4"}
+                        v{updateInfo?.currentVersion ?? systemInfo?.launcherVersion ?? "0.1.9"}
                       </span>
                       {updateInfo?.available && updateInfo.latestVersion ? (
                         <span className="ml-2 font-mono text-[11px] text-primary">
@@ -3175,7 +3362,7 @@ export function SettingsView({
                 <div className="flex items-center justify-between rounded-lg border border-border/50 bg-muted/15 p-2.5">
                   <span className="text-[11.5px] text-muted-foreground">名称与版本</span>
                   <span className="font-mono text-[12px] font-medium text-foreground">
-                    Open-source-Minecraft-launcher v{systemInfo?.launcherVersion ?? "0.1.4"}
+                    Open-source-Minecraft-launcher v{systemInfo?.launcherVersion ?? "0.1.9"}
                   </span>
                 </div>
 
@@ -3398,7 +3585,7 @@ export function SettingsView({
 
       <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-border/50 pt-4 text-[10px] text-muted-foreground/60">
         <span className="font-mono">
-          Open-source-Minecraft-launcher {systemInfo?.launcherVersion ?? "0.1.4"}
+          Open-source-Minecraft-launcher {systemInfo?.launcherVersion ?? "0.1.9"}
         </span>
         <span>MIT License</span>
       </footer>

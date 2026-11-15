@@ -167,7 +167,7 @@ import {
 } from "./lib/backend";
 import { applyThemeToDom } from "./lib/theme";
 import { timeNow } from "./lib/format";
-import { loadSettings, saveSettings } from "./lib/settings";
+import { hydrateSettingsFromDisk, loadSettings, saveSettings } from "./lib/settings";
 import { setLanguage, useI18n } from "./lib/i18n";
 import {
   loadVersionSettings,
@@ -871,9 +871,14 @@ export default function App() {
     }
   }, [pushToast]);
 
-  // Boot: system info provides the default game directory.
+  // Boot: hydrate settings.json from launcher-data and read system info.
   useEffect(() => {
     let alive = true;
+    void hydrateSettingsFromDisk().then((hydrated) => {
+      if (alive && hydrated) {
+        setSettings(hydrated);
+      }
+    });
     getSystemInfo()
       .then((info) => {
         if (!alive) return;
@@ -2074,7 +2079,7 @@ export default function App() {
           javaPath={settings.javaPath}
           javaDetecting={javaDetecting}
           runtimeStatus={runtime.status}
-          launcherVersion={systemInfo?.launcherVersion ?? "0.1.7"}
+          launcherVersion={systemInfo?.launcherVersion ?? "0.1.9"}
           collapsed={sidebarCollapsed}
           onToggleCollapsed={() => setSidebarCollapsed((current) => !current)}
           skinType={settings.offlineSkinType}

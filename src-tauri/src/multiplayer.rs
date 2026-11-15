@@ -1865,7 +1865,7 @@ fn scan_room_version_files(
     isolation: Option<&str>,
 ) -> Vec<RoomResourceItem> {
     let mut items = Vec::new();
-    let version_dir = root.join("versions").join(version_id);
+    let version_dir = crate::storage::paths::shared_versions_dir(root).join(version_id);
     if !version_dir.is_dir() {
         return items;
     }
@@ -2003,7 +2003,9 @@ fn room_version_info(root: &Path, version_id: &str) -> RoomVersionInfo {
         .ok()
         .and_then(|versions| versions.into_iter().find(|item| item.id == version_id));
 
-    let json_path = root.join("versions").join(version_id).join(format!("{version_id}.json"));
+    let json_path = crate::storage::paths::shared_versions_dir(root)
+        .join(version_id)
+        .join(format!("{version_id}.json"));
     let detail = std::fs::read_to_string(&json_path)
         .ok()
         .and_then(|text| serde_json::from_str::<crate::minecraft::VersionDetail>(&text).ok());

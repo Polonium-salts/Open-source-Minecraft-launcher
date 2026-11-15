@@ -95,6 +95,8 @@ function parseArgs(argv) {
     platform: null,
     skipBuild: false,
     otaOnly: false,
+    buildChromium: false,
+    electronDist: process.env.OSML_ELECTRON_DIST || null,
     tag: `v${VERSION}`,
     baseUrl: null,
     help: false,
@@ -109,6 +111,12 @@ function parseArgs(argv) {
     } else if (arg === '--ota-only') {
       options.otaOnly = true;
       options.skipBuild = true;
+    } else if (arg === '--build-chromium') {
+      options.buildChromium = true;
+    } else if (arg === '--electron-dist' && argv[index + 1]) {
+      options.electronDist = argv[++index];
+    } else if (arg.startsWith('--electron-dist=')) {
+      options.electronDist = arg.slice('--electron-dist='.length);
     } else if (arg === '--platform' || arg === '--target') {
       options.platform = argv[++index] || null;
     } else if (arg.startsWith('--platform=')) {
@@ -529,6 +537,20 @@ async function packagePlatform(platform, options, builderCli) {
   await fsp.rm(buildDir, { recursive: true, force: true });
   await fsp.mkdir(buildDir, { recursive: true });
 
+  if (options.buildChromium) {
+    run(process.execPath, [path.join(ROOT, 'scripts', 'build-chromium.mjs')], {
+      label: '编译极简 Chromium 内核',
+    });
+  }
+
+  const customDistDir =
+    options.electronDist ||
+    path.join(ROOT, 'electron', 'chromium', 'dist', `${platform.nodeName}-${hostArch()}`);
+  const hasCustomDist = fs.existsSync(customDistDir);
+  if (hasCustomDist) {
+    console.log(`使用自定义极简 Chromium 内核：${path.relative(ROOT, customDistDir)}`);
+  }
+
   const args = [
     builderCli,
     platform.builderFlag,
@@ -541,6 +563,9 @@ async function packagePlatform(platform, options, builderCli) {
     `--config.publish.repo=${REPO_NAME}`,
     '--config.publish.releaseType=release',
   ];
+  if (hasCustomDist) {
+    args.push(`--config.electronDist=${customDistDir}`);
+  }
   const arch = hostArch();
   if (arch && ARCH_FLAGS[arch]) args.push(ARCH_FLAGS[arch]);
 

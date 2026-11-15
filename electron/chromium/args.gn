@@ -63,6 +63,17 @@ enable_builtin_spellchecker = false
 enable_picture_in_picture = false
 
 # -----------------------------------------------------------------------------
+# 5. 进一步极简裁剪（禁用 NaCl / PPAPI 插件 / 语音服务 / 远程桌面）
+# -----------------------------------------------------------------------------
+enable_nacl = false
+enable_plugins = false
+enable_ppapi = false
+enable_hangout_services_extension = false
+enable_speech_service = false
+enable_remoting = false
+use_lld = true
+
+# -----------------------------------------------------------------------------
 # 5. 编解码器策略 (第 5.4 / 6.1 / 9 节：默认保留开源 VP8/VP9/Opus/Vorbis)
 # 仅在确认业务完全不依赖 H.264 / AAC 时取消下方注释
 # -----------------------------------------------------------------------------

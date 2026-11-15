@@ -802,55 +802,115 @@ pub async fn refresh_account(record: &AccountRecord) -> Result<AccountRecord, St
 }
 
 pub fn load_account(data_dir: &Path) -> Option<AccountRecord> {
+    use crate::storage::accounts::KeychainAdapter;
+    let keychain = crate::storage::accounts::OsKeychain::new(data_dir);
+    if let Some(raw) = keychain.get_secret("record:microsoft") {
+        if let Ok(record) = serde_json::from_str::<AccountRecord>(&raw) {
+            return Some(record);
+        }
+    }
     let path = account_path(data_dir);
     let text = std::fs::read_to_string(&path).ok()?;
-    serde_json::from_str(&text).ok()
+    let record: AccountRecord = serde_json::from_str(&text).ok()?;
+    if !record.is_external() {
+        // Migrate legacy plaintext account.json into accounts.json + keychain.
+        if save_to_account_store(data_dir, "record:microsoft", &record).is_ok() {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+    Some(record)
 }
 
-fn write_record(path: &Path, record: &AccountRecord) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|error| format!("无法创建账号目录: {error}"))?;
-    }
-    let json =
-        serde_json::to_string_pretty(record).map_err(|error| format!("序列化账号失败: {error}"))?;
-    std::fs::write(path, json).map_err(|error| format!("无法保存账号: {error}"))?;
-    restrict_permissions(path);
-    Ok(())
+fn save_to_account_store(
+    data_dir: &Path,
+    slot_key: &str,
+    record: &AccountRecord,
+) -> Result<(), String> {
+    use crate::storage::accounts::{
+        AccountEntitlementsMeta, AccountMetadata, AccountStore, AccountTokens, KeychainAdapter,
+        OsKeychain,
+    };
+    let keychain = OsKeychain::new(data_dir);
+    let raw = serde_json::to_string(record).map_err(|e| format!("序列化账号失败: {e}"))?;
+    keychain.set_secret(slot_key, &raw)?;
+
+    let store = AccountStore::open(data_dir);
+    let meta = AccountMetadata {
+        id: slot_key.to_string(),
+        provider: record.provider.clone(),
+        uuid: record.profile.id.clone(),
+        name: record.profile.name.clone(),
+        skin_url: record.profile.skin_url.clone(),
+        entitlements: AccountEntitlementsMeta {
+            java: record.entitlements.java,
+            bedrock: record.entitlements.bedrock,
+        },
+        expires_at: record.expires_at,
+        created_at: record.saved_at,
+        last_used_at: now_secs(),
+    };
+    let tokens = AccountTokens {
+        access_token: record.minecraft.access_token.clone(),
+        refresh_token: record.refresh_token.clone(),
+        client_token: record.oauth_access_token.clone(),
+    };
+    store.save_account(meta, &tokens)
 }
 
 pub fn store_account(data_dir: &Path, record: &AccountRecord) -> Result<(), String> {
     // Never let a Microsoft sign-in destroy a LittleSkin sign-in that still
     // lives in the legacy shared slot: move it to its own file first.
     migrate_legacy_external_account(data_dir);
-    write_record(&account_path(data_dir), record)
+    save_to_account_store(data_dir, "record:microsoft", record)?;
+    let legacy = account_path(data_dir);
+    if legacy.exists() {
+        let _ = std::fs::remove_file(legacy);
+    }
+    Ok(())
 }
 
 /// One-time move from the old layout where both providers shared one file:
 /// a `provider = "littleskin"` record in `account.json` belongs to LittleSkin's
 /// own slot, so relocate it instead of leaving it where Microsoft reads.
 fn migrate_legacy_external_account(data_dir: &Path) {
-    if littleskin_account_path(data_dir).exists() {
+    let legacy_ms = account_path(data_dir);
+    if !legacy_ms.exists() {
         return;
     }
-    let Some(record) = load_account(data_dir) else {
+    let Ok(text) = std::fs::read_to_string(&legacy_ms) else {
+        return;
+    };
+    let Ok(record) = serde_json::from_str::<AccountRecord>(&text) else {
         return;
     };
     if !record.is_external() {
         return;
     }
-    if write_record(&littleskin_account_path(data_dir), &record).is_ok() {
-        let _ = clear_account(data_dir);
+    if save_to_account_store(data_dir, "record:littleskin", &record).is_ok() {
+        let _ = std::fs::remove_file(&legacy_ms);
     }
 }
 
 pub fn load_littleskin_account(data_dir: &Path) -> Option<AccountRecord> {
+    use crate::storage::accounts::KeychainAdapter;
     migrate_legacy_external_account(data_dir);
+    let keychain = crate::storage::accounts::OsKeychain::new(data_dir);
+    if let Some(raw) = keychain.get_secret("record:littleskin") {
+        if let Ok(record) = serde_json::from_str::<AccountRecord>(&raw) {
+            if record.is_external() {
+                return Some(record);
+            }
+        }
+    }
     let path = littleskin_account_path(data_dir);
     let text = std::fs::read_to_string(&path).ok()?;
     let record: AccountRecord = serde_json::from_str(&text).ok()?;
     // The slot is LittleSkin's; a Microsoft record here means a corrupt or
     // hand-edited file, not a sign-in.
     if record.is_external() {
+        if save_to_account_store(data_dir, "record:littleskin", &record).is_ok() {
+            let _ = std::fs::remove_file(&path);
+        }
         Some(record)
     } else {
         None
@@ -859,10 +919,17 @@ pub fn load_littleskin_account(data_dir: &Path) -> Option<AccountRecord> {
 
 pub fn store_littleskin_account(data_dir: &Path, record: &AccountRecord) -> Result<(), String> {
     migrate_legacy_external_account(data_dir);
-    write_record(&littleskin_account_path(data_dir), record)
+    save_to_account_store(data_dir, "record:littleskin", record)?;
+    let legacy = littleskin_account_path(data_dir);
+    if legacy.exists() {
+        let _ = std::fs::remove_file(legacy);
+    }
+    Ok(())
 }
 
 pub fn clear_littleskin_account(data_dir: &Path) -> Result<(), String> {
+    use crate::storage::accounts::AccountStore;
+    AccountStore::open(data_dir).remove_account("record:littleskin")?;
     let path = littleskin_account_path(data_dir);
     if path.exists() {
         std::fs::remove_file(&path).map_err(|error| format!("无法删除账号文件: {error}"))?;
@@ -871,24 +938,13 @@ pub fn clear_littleskin_account(data_dir: &Path) -> Result<(), String> {
 }
 
 pub fn clear_account(data_dir: &Path) -> Result<(), String> {
+    use crate::storage::accounts::AccountStore;
+    AccountStore::open(data_dir).remove_account("record:microsoft")?;
     let path = account_path(data_dir);
     if path.exists() {
         std::fs::remove_file(&path).map_err(|error| format!("无法删除账号文件: {error}"))?;
     }
     Ok(())
-}
-
-/// The file holds a refresh token; keep it owner-only where the OS allows it.
-fn restrict_permissions(path: &Path) {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = path;
-    }
 }
 
 /// A launch-ready session: the stored one, or a freshly refreshed one. `None`
@@ -1176,6 +1232,15 @@ mod tests {
 
     /// Old files predate the split: a lone `provider = "littleskin"` record
     /// in `account.json` moves to its own slot instead of shadowing Microsoft.
+    fn write_record(path: &Path, record: &AccountRecord) -> Result<(), String> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("无法创建账号目录: {e}"))?;
+        }
+        let json = serde_json::to_string_pretty(record).map_err(|e| format!("序列化账号失败: {e}"))?;
+        std::fs::write(path, json).map_err(|e| format!("无法保存账号: {e}"))?;
+        Ok(())
+    }
+
     #[test]
     fn legacy_shared_slot_migrates_the_external_record() {
         let dir = std::env::temp_dir().join(format!("cobble-account-{}", uuid_v4()));

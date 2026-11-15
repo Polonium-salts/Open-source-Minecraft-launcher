@@ -1059,11 +1059,11 @@ fn content_target_dir(
 ) -> Option<PathBuf> {
     let instance = instance_id.filter(|s| !s.trim().is_empty());
     let per_instance = |folder: &str| match instance {
-        Some(id) => Some(root.join("versions").join(id).join(folder)),
+        Some(id) => Some(crate::minecraft::resolve_java_game_dir(root, id, None).join(folder)),
         None => Some(root.join(folder)),
     };
     match project_type {
-        "mod" => instance.map(|id| root.join("versions").join(id).join("mods")),
+        "mod" => instance.map(|id| crate::minecraft::resolve_java_game_dir(root, id, None).join("mods")),
         "shader" => per_instance("shaderpacks"),
         "datapack" => per_instance("datapacks"),
         "resourcepack" => per_instance("resourcepacks"),

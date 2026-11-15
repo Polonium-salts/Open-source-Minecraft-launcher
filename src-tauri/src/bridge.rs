@@ -667,6 +667,69 @@ async fn dispatch(app: AppHandle, command: &str, args: Value) -> Result<Value, S
             )
             .await?,
         ),
+        "get_paths_info" => {
+            to_value(crate::get_paths_info(argument(&args, "configuredRoot").ok())?)
+        }
+        "open_data_dir" => to_value(crate::open_data_dir_cmd(argument(&args, "path")?)?),
+        "detect_external_game_dir" => {
+            to_value(crate::detect_external_game_dir_cmd(argument(&args, "path")?)?)
+        }
+        "check_dir_permissions" => {
+            to_value(crate::check_dir_permissions_cmd(argument(&args, "path")?)?)
+        }
+        "load_launcher_settings" => to_value(crate::load_launcher_settings()?),
+        "save_launcher_settings" => {
+            to_value(crate::save_launcher_settings(argument(&args, "settings")?)?)
+        }
+        "list_instances" => to_value(crate::list_instances(argument(&args, "root").ok())?),
+        "create_instance" => to_value(crate::create_instance(
+            argument(&args, "root").ok(),
+            argument(&args, "request")?,
+        )?),
+        "rename_instance" => to_value(crate::rename_instance(
+            argument(&args, "root").ok(),
+            argument(&args, "id")?,
+            argument(&args, "newName")?,
+        )?),
+        "delete_instance" => to_value(crate::delete_instance(
+            argument(&args, "root").ok(),
+            argument(&args, "id")?,
+        )?),
+        "set_instance_game_dir" => to_value(crate::set_instance_game_dir(
+            argument(&args, "root").ok(),
+            argument(&args, "id")?,
+            argument(&args, "gameDir")?,
+        )?),
+        "export_instance" => to_value(crate::export_instance_cmd(
+            argument(&args, "root").ok(),
+            argument(&args, "id")?,
+            argument(&args, "destZip")?,
+        )?),
+        "import_instance" => to_value(crate::import_instance_cmd(
+            argument(&args, "root").ok(),
+            argument(&args, "srcZip")?,
+            argument(&args, "name").ok(),
+        )?),
+        "backup_launcher" => to_value(crate::backup_launcher_cmd(argument(&args, "destZip")?)?),
+        "backup_instance" => to_value(crate::backup_instance_cmd(
+            argument(&args, "root").ok(),
+            argument(&args, "id")?,
+            argument(&args, "destZip")?,
+        )?),
+        "backup_all" => to_value(crate::backup_all_cmd(
+            argument(&args, "root").ok(),
+            argument(&args, "destZip")?,
+            argument(&args, "includeShared").ok(),
+        )?),
+        "restore_backup" => to_value(crate::restore_backup_cmd(
+            argument(&args, "root").ok(),
+            argument(&args, "srcZip")?,
+        )?),
+        "migrate_game_data" => to_value(crate::migrate_game_data_cmd(
+            app,
+            argument(&args, "oldRoot").ok(),
+            argument(&args, "newRoot")?,
+        )?),
         _ => Err(format!("Unknown command: {command}")),
     }
 }

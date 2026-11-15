@@ -956,7 +956,7 @@ pub async fn ensure_forge_or_neoforge_client_jar(
         return Ok(());
     }
 
-    let libraries_dir = root.join("libraries");
+    let libraries_dir = crate::storage::paths::shared_libraries_dir(root);
     let client_rel_path = if loader_type == "neoforge" {
         format!("net/neoforged/neoforge/{clean_loader_ver}/neoforge-{clean_loader_ver}-client.jar")
     } else {
@@ -986,7 +986,7 @@ pub async fn ensure_forge_or_neoforge_client_jar(
     }
 
     // Record whether prerequisite directories existed before running the installer
-    let vanilla_ver_dir = root.join("versions").join(clean_mc);
+    let vanilla_ver_dir = crate::storage::paths::shared_versions_dir(root).join(clean_mc);
     let vanilla_dir_existed_before = vanilla_ver_dir.exists();
 
     let default_target_id = if loader_type == "neoforge" {
@@ -994,7 +994,7 @@ pub async fn ensure_forge_or_neoforge_client_jar(
     } else {
         format!("{clean_mc}-forge-{clean_loader_ver}")
     };
-    let default_target_dir = root.join("versions").join(&default_target_id);
+    let default_target_dir = crate::storage::paths::shared_versions_dir(root).join(&default_target_id);
     let default_target_dir_existed_before = default_target_dir.exists();
 
     // Ensure versions/<clean_mc>/<clean_mc>.jar and .json exist
@@ -1294,7 +1294,7 @@ async fn apply_forge_or_neoforge(
         }
     }
 
-    let libs_dir = root.join("libraries");
+    let libs_dir = crate::storage::paths::shared_libraries_dir(root);
     let installer_clone = installer_path.clone();
     let maven_str = default_maven.to_string();
     let (profile, _extra_libs) = tokio::task::spawn_blocking(move || {
@@ -1404,7 +1404,7 @@ pub async fn prepare_addons(
             .unwrap_or(true)
         {
             let rel_path = format!("optifine/OptiFine/{mc_version}_{of_ver}/{file_name}");
-            let lib_dest = root.join("libraries").join(&rel_path);
+            let lib_dest = crate::storage::paths::shared_libraries_dir(root).join(&rel_path);
             extra_mods.push(ExtraModFile {
                 label: format!("OptiFine {of_ver}"),
                 url: url.clone(),

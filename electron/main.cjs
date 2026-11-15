@@ -41,8 +41,8 @@ function ensureWritableDir(candidate) {
 function storageAt(root) {
   return {
     root,
-    data: path.join(root, 'data'),
-    game: path.join(root, '.minecraft'),
+    data: fs.existsSync(path.join(root, 'launcher-data')) || !fs.existsSync(path.join(root, 'data')) ? path.join(root, 'launcher-data') : path.join(root, 'data'),
+    game: fs.existsSync(path.join(root, 'game-data')) || !fs.existsSync(path.join(root, '.minecraft')) ? path.join(root, 'game-data') : path.join(root, '.minecraft'),
   };
 }
 
@@ -428,6 +428,9 @@ function startCore() {
       env: {
         ...process.env,
         OSML_LAUNCHER_DIR: launcherDir,
+        OSML_LAUNCHER_DATA_DIR: launcherDataDir,
+        OSML_LOGS: path.join(launcherDataDir, 'logs'),
+        OSML_CACHE: path.join(launcherDataDir, 'cache'),
         OSML_HOME: launcherDir,
         OSML_CONFIG: config,
         OSML_GAME_DIR: launcherGameDir,

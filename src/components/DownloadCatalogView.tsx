@@ -345,7 +345,7 @@ function aliasTypesFor(needle: string): Set<string> {
   return types;
 }
 
-let globalBedrockVersionsCache: BedrockVersionItem[] | null = null;
+const globalBedrockVersionsCache = new Map<string, BedrockVersionItem[]>();
 let globalBedrockStatusCache: BedrockStatus | null = null;
 
 export function DownloadCatalogView({
@@ -413,24 +413,30 @@ export function DownloadCatalogView({
     void loadBetacraft();
   }, [gameRoot]);
 
+  const [bedrockApiSource, setBedrockApiSource] = useState<
+    "all" | "mcappx" | "bedrockboot_gitee" | "bmcbl" | "endstone" | "azure_mirror"
+  >("mcappx");
   const [bedrockVersions, setBedrockVersions] = useState<BedrockVersionItem[]>(
-    () => globalBedrockVersionsCache ?? [],
+    () => globalBedrockVersionsCache.get("mcappx") ?? [],
   );
   const [bedrockTypeFilter, setBedrockTypeFilter] = useState<"all" | "release" | "preview">("all");
   const [bedrockStatus, setBedrockStatus] = useState<BedrockStatus | null>(
     () => globalBedrockStatusCache,
   );
   const [installingBedrockId, setInstallingBedrockId] = useState<string | null>(null);
-  const [bedrockApiSource, setBedrockApiSource] = useState<
-    "mcappx" | "bedrockboot_gitee" | "bmcbl" | "endstone" | "azure_mirror"
-  >("mcappx");
   const [bedrockLoading, setBedrockLoading] = useState(
-    () => !globalBedrockVersionsCache || globalBedrockVersionsCache.length === 0,
+    () => !(globalBedrockVersionsCache.get("mcappx")?.length),
   );
   const [bedrockLoaderModalVer, setBedrockLoaderModalVer] = useState<BedrockVersionItem | null>(null);
+  const bedrockRequestSeqRef = useRef(0);
 
   const loadBedrock = async (source = bedrockApiSource, showSpinner = false) => {
-    if (showSpinner || !globalBedrockVersionsCache || globalBedrockVersionsCache.length === 0) {
+    const seq = ++bedrockRequestSeqRef.current;
+    const cached = globalBedrockVersionsCache.get(source);
+    if (cached && cached.length > 0) {
+      setBedrockVersions(cached);
+    }
+    if (showSpinner || !cached || cached.length === 0) {
       setBedrockLoading(true);
     }
     try {
@@ -438,8 +444,9 @@ export function DownloadCatalogView({
         getBedrockVersions(source),
         getBedrockStatus(gameRoot),
       ]);
+      if (seq !== bedrockRequestSeqRef.current) return;
       if (Array.isArray(v) && v.length > 0) {
-        globalBedrockVersionsCache = v;
+        globalBedrockVersionsCache.set(source, v);
         setBedrockVersions(v);
       }
       if (s) {
@@ -449,7 +456,9 @@ export function DownloadCatalogView({
     } catch {
       // ignore
     } finally {
-      setBedrockLoading(false);
+      if (seq === bedrockRequestSeqRef.current) {
+        setBedrockLoading(false);
+      }
     }
   };
 
@@ -460,16 +469,27 @@ export function DownloadCatalogView({
     return () => window.removeEventListener("focus", onFocus);
   }, [gameRoot, bedrockApiSource]);
 
+  const resolveInstallSource = (ver: BedrockVersionItem) => {
+    if (bedrockApiSource !== "all") return bedrockApiSource;
+    const label = (ver.apiSource ?? "").toLowerCase();
+    if (label.includes("endstone")) return "endstone";
+    if (label.includes("gitee")) return "bedrockboot_gitee";
+    if (label.includes("bmcbl")) return "bmcbl";
+    if (label.includes("azure")) return "azure_mirror";
+    return "mcappx";
+  };
+
   const handleInstallBedrock = async (ver: BedrockVersionItem) => {
+    const installSource = resolveInstallSource(ver);
     if (onInstallBedrock) {
       onOpenProgress();
-      await onInstallBedrock(ver, bedrockApiSource);
+      await onInstallBedrock(ver, installSource);
       await loadBedrock();
       return;
     }
     setInstallingBedrockId(ver.id);
     try {
-      const res = await installBedrockVersion(ver.id, ver.downloadUrl, gameRoot, bedrockApiSource, downloadThreads);
+      const res = await installBedrockVersion(ver.id, ver.downloadUrl, gameRoot, installSource, downloadThreads);
       onNotify("success", `基岩版 ${ver.version} 安装成功`, res);
       await loadBedrock();
     } catch (e) {
@@ -520,6 +540,7 @@ export function DownloadCatalogView({
     const needle = deferredQuery.trim().toLowerCase();
     const aliasTypes = aliasTypesFor(needle);
     const filteredBedrock = bedrockVersions.filter((v) => {
+      if ((v.buildType ?? "").trim().toUpperCase() === "GDK") return false;
       if (!needle) return true;
       if (
         v.name.toLowerCase().includes(needle) ||
@@ -1156,10 +1177,19 @@ export function DownloadCatalogView({
                               <div className="inline-flex flex-wrap items-center rounded-lg border border-border/70 bg-background/60 p-0.5">
                                 <button
                                   type="button"
-                                  onClick={() => {
-                                    setBedrockApiSource("mcappx");
-                                    void loadBedrock("mcappx");
-                                  }}
+                                  onClick={() => setBedrockApiSource("all")}
+                                  className={cn(
+                                    "rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors",
+                                    bedrockApiSource === "all"
+                                      ? "bg-primary/20 text-primary shadow-xs"
+                                      : "text-muted-foreground hover:text-foreground",
+                                  )}
+                                >
+                                  全部镜像源
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setBedrockApiSource("mcappx")}
                                   className={cn(
                                     "rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors",
                                     bedrockApiSource === "mcappx"
@@ -1171,10 +1201,7 @@ export function DownloadCatalogView({
                                 </button>
                                 <button
                                   type="button"
-                                  onClick={() => {
-                                    setBedrockApiSource("bedrockboot_gitee");
-                                    void loadBedrock("bedrockboot_gitee");
-                                  }}
+                                  onClick={() => setBedrockApiSource("bedrockboot_gitee")}
                                   className={cn(
                                     "rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors",
                                     bedrockApiSource === "bedrockboot_gitee"
@@ -1186,10 +1213,7 @@ export function DownloadCatalogView({
                                 </button>
                                 <button
                                   type="button"
-                                  onClick={() => {
-                                    setBedrockApiSource("bmcbl");
-                                    void loadBedrock("bmcbl");
-                                  }}
+                                  onClick={() => setBedrockApiSource("bmcbl")}
                                   className={cn(
                                     "rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors",
                                     bedrockApiSource === "bmcbl"
@@ -1201,10 +1225,7 @@ export function DownloadCatalogView({
                                 </button>
                                 <button
                                   type="button"
-                                  onClick={() => {
-                                    setBedrockApiSource("endstone");
-                                    void loadBedrock("endstone");
-                                  }}
+                                  onClick={() => setBedrockApiSource("endstone")}
                                   className={cn(
                                     "rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors",
                                     bedrockApiSource === "endstone"
@@ -1216,10 +1237,7 @@ export function DownloadCatalogView({
                                 </button>
                                 <button
                                   type="button"
-                                  onClick={() => {
-                                    setBedrockApiSource("azure_mirror");
-                                    void loadBedrock("azure_mirror");
-                                  }}
+                                  onClick={() => setBedrockApiSource("azure_mirror")}
                                   className={cn(
                                     "rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors",
                                     bedrockApiSource === "azure_mirror"
@@ -1320,7 +1338,7 @@ export function DownloadCatalogView({
                                   const isBusy = installingBedrockId === ver.id;
                                   return (
                                     <div
-                                      key={ver.id}
+                                      key={`${ver.id}-${ver.buildType ?? ""}-${ver.apiSource ?? ""}`}
                                       className="group flex items-center justify-between gap-3 px-3.5 py-2.5 transition-colors hover:bg-muted/25"
                                     >
                                       <div className="flex min-w-0 flex-1 items-center gap-3">

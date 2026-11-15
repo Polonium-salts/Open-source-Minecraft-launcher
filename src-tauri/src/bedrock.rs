@@ -1981,9 +1981,107 @@ pub async fn get_bedrock_versions_async(api_source: Option<&str>) -> Vec<Bedrock
 
     let client = reqwest::Client::builder()
         .no_proxy()
-        .timeout(std::time::Duration::from_millis(2500))
+        .connect_timeout(std::time::Duration::from_millis(4000))
+        .timeout(std::time::Duration::from_millis(12000))
         .build()
         .unwrap_or_default();
+
+    if source == "all" {
+        let fetch_bb = |url: &'static str, label: &'static str| {
+            let c = client.clone();
+            async move {
+                if !cfg!(target_os = "windows") {
+                    return Vec::new();
+                }
+                let Ok(resp) = c.get(url).header("User-Agent", "mcappx_developer").send().await else {
+                    return Vec::new();
+                };
+                if !resp.status().is_success() {
+                    return Vec::new();
+                }
+                let Ok(text) = resp.text().await else {
+                    return Vec::new();
+                };
+                parse_bedrockboot_db_json(&text, label)
+            }
+        };
+
+        let fetch_endstone = async {
+            let endpoints = [
+                "https://cdn.jsdelivr.net/gh/EndstoneMC/bedrock-server-data@master/versions.json",
+                "https://fastly.jsdelivr.net/gh/EndstoneMC/bedrock-server-data@master/versions.json",
+                "https://raw.gitmirror.com/EndstoneMC/bedrock-server-data/master/versions.json",
+                "https://cdn.jsdelivr.net/gh/Bedrock-OSS/BDS-Versions@main/versions.json",
+                "https://raw.gitmirror.com/Bedrock-OSS/BDS-Versions/main/versions.json",
+                "https://ghproxy.net/https://raw.githubusercontent.com/EndstoneMC/bedrock-server-data/master/versions.json",
+                "https://raw.githubusercontent.com/EndstoneMC/bedrock-server-data/master/versions.json",
+            ];
+            for ep in endpoints {
+                if let Ok(resp) = client.get(ep).send().await {
+                    if let Ok(data) = resp.json::<BdsRegistryResponse>().await {
+                        let items = data.into_items("EndstoneMC API");
+                        if !items.is_empty() {
+                            return items;
+                        }
+                    }
+                }
+            }
+            Vec::new()
+        };
+
+        let (mcappx_items, gitee_items, bmcbl_items, endstone_items) = tokio::join!(
+            fetch_bb("https://data.mcappx.com/v2/bedrock.json", "McAppx 源 (BedrockBoot 官方)"),
+            fetch_bb("https://raw.giteeusercontent.com/minecraftyjq/bedrock-version-db/raw/main/data/bedrock.json", "BedrockBoot 源 (Gitee 镜像)"),
+            fetch_bb("https://api.chlna6666.com/api/v1/bedrock/mcappx", "BMCBL 源 ①"),
+            fetch_endstone
+        );
+
+        let mut merged = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let cached_extra = load_cached_versions().unwrap_or_default();
+        for item in mcappx_items
+            .into_iter()
+            .chain(gitee_items)
+            .chain(bmcbl_items)
+            .chain(endstone_items)
+            .chain(platform_bedrock_items(get_curated_fallback_versions()))
+            .chain(cached_extra)
+        {
+            let key = format!(
+                "{}|{}|{}",
+                item.id,
+                item.build_type.as_deref().unwrap_or(""),
+                item.api_source.as_deref().unwrap_or("")
+            );
+            if seen.insert(key) {
+                merged.push(item);
+            }
+        }
+
+        merged.sort_by(|a, b| {
+            let parse_v = |s: &str| -> Vec<u32> {
+                s.split('.')
+                    .filter_map(|p| {
+                        p.chars()
+                            .take_while(|c| c.is_ascii_digit())
+                            .collect::<String>()
+                            .parse::<u32>()
+                            .ok()
+                    })
+                    .collect()
+            };
+            parse_v(&b.version)
+                .cmp(&parse_v(&a.version))
+                .then_with(|| b.id.cmp(&a.id))
+        });
+
+        if !merged.is_empty() {
+            if let Ok(mut guard) = BEDROCK_VERSIONS_MEMORY_CACHE.lock() {
+                *guard = Some((Instant::now(), source.to_string(), merged.clone()));
+            }
+            return merged;
+        }
+    }
 
     // BedrockBoot sources (McAppx, Gitee, BMCBL)
     // The BedrockBoot databases only carry Windows Store packages.

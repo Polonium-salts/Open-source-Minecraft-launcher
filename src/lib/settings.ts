@@ -1,5 +1,7 @@
 import type { BackgroundType, HomePageMode, LauncherSettings } from "./types";
 import { DEFAULT_PUBLIC_SERVER } from "./multiplayer";
+import { invoke, isDesktop } from "./desktop";
+import { normalizeUPath } from "./paths";
 
 const STORAGE_KEY = "cobble.settings.v1";
 
@@ -244,10 +246,61 @@ export function loadSettings(): LauncherSettings {
   }
 }
 
+let saveTimer: ReturnType<typeof setTimeout> | null = null;
+const SETTINGS_DEBOUNCE_MS = 500;
+
+function toDiskPayload(settings: LauncherSettings): Record<string, unknown> {
+  return {
+    ...settings,
+    schemaVersion: 1,
+    theme: settings.themeMode,
+    gameDataRoot: settings.gameRoot ? normalizeUPath(settings.gameRoot) : "",
+    defaultJavaPath: settings.javaPath || undefined,
+    downloadMirror: settings.downloadSource,
+  };
+}
+
 export function saveSettings(settings: LauncherSettings): void {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));
   } catch {
     // Settings are non-critical; the launcher still works with defaults.
+  }
+
+  if (!isDesktop) return;
+  if (saveTimer !== null) {
+    clearTimeout(saveTimer);
+  }
+  saveTimer = setTimeout(() => {
+    saveTimer = null;
+    void invoke("save_launcher_settings", {
+      settings: toDiskPayload(settings),
+    }).catch(() => {});
+  }, SETTINGS_DEBOUNCE_MS);
+}
+
+/** Hydrates settings from `launcher-data/config/settings.json` on startup. */
+export async function hydrateSettingsFromDisk(): Promise<LauncherSettings | null> {
+  if (!isDesktop) return null;
+  try {
+    const disk = await invoke<Record<string, unknown>>("load_launcher_settings");
+    if (!disk || typeof disk !== "object") return null;
+    const local = loadSettings();
+    const merged: LauncherSettings = {
+      ...local,
+      ...(disk as Partial<LauncherSettings>),
+      gameRoot:
+        typeof disk.gameDataRoot === "string" && disk.gameDataRoot.trim()
+          ? disk.gameDataRoot
+          : local.gameRoot,
+      javaPath:
+        typeof disk.defaultJavaPath === "string" && disk.defaultJavaPath.trim()
+          ? disk.defaultJavaPath
+          : local.javaPath,
+    };
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(merged));
+    return merged;
+  } catch {
+    return null;
   }
 }

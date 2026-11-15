@@ -9,7 +9,7 @@
 Java 版 × 基岩版 · 一个应用全搞定
 
 <p>
-  <a href="https://github.com/Cerlesse-studio/Open-source-Minecraft-launcher/releases"><img alt="Version" src="https://img.shields.io/badge/version-0.1.4-2EA043?style=for-the-badge" /></a>
+  <a href="https://github.com/Cerlesse-studio/Open-source-Minecraft-launcher/releases"><img alt="Version" src="https://img.shields.io/badge/version-0.1.9-2EA043?style=for-the-badge" /></a>
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-MIT-3DA639?style=for-the-badge" /></a>
   <a href="https://github.com/Cerlesse-studio/Open-source-Minecraft-launcher/stargazers"><img alt="Stars" src="https://img.shields.io/github/stars/Cerlesse-studio/Open-source-Minecraft-launcher?style=for-the-badge&color=F5B400" /></a>
 </p>
@@ -36,7 +36,22 @@ Java 版 × 基岩版 · 一个应用全搞定
 ---
 
 > [!TIP]
-> **0.1.4 重点更新**：扩展系统（Chrome MV2/MV3 + 原生 Rust/WASM）、中英双语界面、纯 IPv6 P2P / 公益节点双模式、房间资源克隆、OTA 自动更新、Linux BDS、macOS MCPELauncher 与版本级个性化。
+> **0.1.9 重点更新**：统一下载引擎（rayburst 架构分层 + PCL2 语义 `NetFile` / `NetState` 任务状态机）、取消下载自动清理（暂停保留断点）、Linux 兼容与权限修复、桌面壳性能优化。bug 修复清单见下方 [🐞 0.1.9 修复](#-019-修复)；完整变更分析见 [docs/changelog-0.1.8-0.1.9.md](docs/changelog-0.1.8-0.1.9.md)。
+
+## 🐞 0.1.9 修复
+
+> 相对 v0.1.8 共 **48 个文件变更（+6584 / −3800）**。逐条分析见 [docs/changelog-0.1.8-0.1.9.md](docs/changelog-0.1.8-0.1.9.md)。
+
+| 修复的 Bug | 修复方式 |
+| :-- | :-- |
+| 🧹 **取消下载残留缓存** | 取消下载后不再残留 `.minecraft/versions/<版本>`、`.part` / `.part.meta` 及 `libraries/`、`assets/`、`meta/installers/` 下的未完成分片与空目录；中止任务会先等文件句柄释放再清理。**暂停下载不受影响**，断点与校验记录照常保留。 |
+| 🐧 **Linux AppImage 启动 `FATAL abort`** | FUSE 挂载下无法为 `chrome-sandbox` 设置 root+4755 SUID 导致启动崩溃；现打包时将主程序重命名 `.bin` 并生成注入 `--no-sandbox` 的启动包装脚本。 |
+| 🔑 **可执行位丢失无法启动** | 打包产物核心、Java 运行时（`bin/`、`jspawnhelper`）与 EasyTier 联机内核在打包阶段 / 解压完成后 / 启动前三处补 `0o755`；zip/tar 解压恢复 Unix 权限位。 |
+| 🛠 **Linux 编译失败** | 补齐 `bedrock.rs` 中仅限 Windows 代码的 `#[cfg]` 条件编译守卫，Linux 可直接编译。 |
+| 📝 **启动崩溃无迹可循** | 主进程 `uncaughtException` / `unhandledRejection` 捕获并写入用户数据目录 `startup.log`。 |
+| 🖥 **无显卡环境启动异常** | 裁剪冗余 `vulkan-1.dll` / `libvulkan.so.1`，同时保留 `d3dcompiler_47` 与 `vk_swiftshader`，无硬件 GPU 时软件渲染回退可用。 |
+| ⚡ **日志刷屏卡界面** | 高频 `core:event` 按 16ms 窗口合并为 `core:events` 批量下发，下载 / 游戏日志洪峰不再阻塞渲染进程。 |
+| 🚦 **下载失败原因不明 / 单镜像卡住** | `DownloadError` 结构化错误分类，出错有名字；多线程分段 + 镜像源自动回退。 |
 
 ## ✨ 0.1.4 更新
 
