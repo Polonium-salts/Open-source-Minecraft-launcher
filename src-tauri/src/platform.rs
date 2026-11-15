@@ -10,6 +10,7 @@
 //! 和处理办法直接告诉用户。设置 `OSML_SKIP_COMPAT_CHECK=1` 可跳过检查。
 
 /// WebView2 运行时的产品 GUID（微软文档里的固定值）。
+#[cfg(windows)]
 const WEBVIEW2_CLIENT: &str = "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}";
 
 /// 微软官方的 WebView2 常青版下载入口。
@@ -221,6 +222,7 @@ fn reg_query_pv(key: &str) -> Option<String> {
 ///
 /// 输出形如 `    pv    REG_SZ    120.0.2210.91`。这里不依赖值类型名，只认
 /// 「以数字和点组成」的最后一个字段，免得受系统语言影响。
+#[cfg_attr(not(windows), allow(dead_code))]
 fn parse_pv(text: &str) -> Option<String> {
     for line in text.lines() {
         let trimmed = line.trim();

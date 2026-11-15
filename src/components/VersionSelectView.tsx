@@ -284,15 +284,22 @@ export function VersionSelectView({
       });
     }
 
+    const isWindowsHost =
+      typeof navigator === "undefined" || /win/i.test(navigator.platform || navigator.userAgent || "");
+
     // 2. Bedrock Versions
     if (bedrockStatus?.uwpInstalled) {
       list.push({
         id: "uwp",
-        name: "Minecraft for Windows (正版 UWP)",
+        name: isWindowsHost
+          ? "Minecraft for Windows (正版 UWP)"
+          : "Minecraft 基岩版 (MCPELauncher)",
         edition: "bedrock",
         type: "uwp",
         dateStr: "系统已就绪",
-        pathDisplay: bedrockStatus.comMojangPath || "%LOCALAPPDATA%/.../com.mojang",
+        pathDisplay:
+          bedrockStatus.comMojangPath ||
+          (isWindowsHost ? "%LOCALAPPDATA%/.../com.mojang" : "~/.local/share/mcpelauncher/games/com.mojang"),
         isUwp: true,
       });
     }
@@ -531,7 +538,11 @@ export function VersionSelectView({
                     基岩版数据目录
                   </span>
                   <span className="text-[9px] text-muted-foreground">
-                    {bedrockStatus?.uwpInstalled ? "正版 UWP" : "独立核心"}
+                    {bedrockStatus?.uwpInstalled
+                      ? typeof navigator === "undefined" || /win/i.test(navigator.platform || navigator.userAgent || "")
+                        ? "正版 UWP"
+                        : "MCPELauncher"
+                      : "独立核心"}
                   </span>
                 </div>
                 <p

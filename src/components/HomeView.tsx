@@ -580,9 +580,14 @@ export function HomeView({
     );
   }, [activeBedrockVersion, bedrockStatus]);
 
+  const isWindowsHost =
+    typeof navigator === "undefined" || /win/i.test(navigator.platform || navigator.userAgent || "");
+
   const displayVersion = isBedrock
     ? activeBedrockVersion === "uwp"
-      ? "Minecraft for Windows (UWP)"
+      ? isWindowsHost
+        ? "Minecraft for Windows (UWP)"
+        : "Minecraft 基岩版 (MCPELauncher)"
       : `基岩版: ${activeBedrockVersion}`
     : selectedVersion || "—";
 
@@ -1703,7 +1708,7 @@ export function HomeView({
             {/* 三项统计横向排不下时要换行，而不是让最后一项被侧栏宽度裁掉。 */}
             <div className="mt-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-lg border border-border/60 bg-background/30 p-2.5 text-[11px] text-muted-foreground">
               <span className="whitespace-nowrap">{t("Java 版本:")} <strong className="text-foreground">{installed.length}</strong></span>
-              <span className="whitespace-nowrap">{t("基岩版:")} <strong className="text-foreground">{bedrockStatus?.uwpInstalled ? t("UWP 已就绪") : t("{count} 个核心", { count: bedrockStatus?.installedVersions.length ?? 0 })}</strong></span>
+              <span className="whitespace-nowrap">{t("基岩版:")} <strong className="text-foreground">{bedrockStatus?.uwpInstalled ? t(isWindowsHost ? "UWP 已就绪" : "MCPELauncher 已就绪") : t("{count} 个核心", { count: bedrockStatus?.installedVersions.length ?? 0 })}</strong></span>
               <span className="whitespace-nowrap">{t("附加包:")} <strong className="text-foreground">{(bedrockStatus?.resourcePacksCount ?? 0) + (bedrockStatus?.behaviorPacksCount ?? 0)}</strong></span>
             </div>
           </div>

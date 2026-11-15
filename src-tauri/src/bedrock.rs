@@ -304,48 +304,247 @@ fn store_client_installed() -> bool {
 }
 
 #[cfg(not(target_os = "windows"))]
-fn store_client_installed() -> bool {
+#[derive(Debug, Clone)]
+enum UnixMcpelauncher {
+    #[cfg(target_os = "macos")]
+    MacApp {
+        app_bundle: PathBuf,
+        client_bin: Option<PathBuf>,
+        ui_bin: Option<PathBuf>,
+    },
+    Binary(PathBuf),
+    #[cfg(target_os = "linux")]
+    AppImage(PathBuf),
+    #[cfg(target_os = "linux")]
+    Flatpak(&'static str),
+}
+
+#[cfg(not(target_os = "windows"))]
+fn unix_runtime_dir() -> PathBuf {
+    if let Ok(home) = std::env::var("HOME") {
+        let home_path = PathBuf::from(home);
+        #[cfg(target_os = "macos")]
+        {
+            return home_path
+                .join("Library")
+                .join("Application Support")
+                .join("cobble")
+                .join("bedrock")
+                .join("runtime");
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            return home_path
+                .join(".local")
+                .join("share")
+                .join("cobble")
+                .join("bedrock")
+                .join("runtime");
+        }
+    }
+    PathBuf::from("/tmp/cobble-bedrock-runtime")
+}
+
+#[cfg(not(target_os = "windows"))]
+fn which_bin(name: &str) -> Option<PathBuf> {
+    if let Ok(output) = Command::new("which").arg(name).output() {
+        if output.status.success() {
+            let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            if !text.is_empty() {
+                let p = PathBuf::from(text);
+                if p.is_file() {
+                    return Some(p);
+                }
+            }
+        }
+    }
+    None
+}
+
+#[cfg(not(target_os = "windows"))]
+fn mcpelauncher_versions_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Ok(home) = std::env::var("HOME") {
+        let h = PathBuf::from(home);
+        for candidate in [
+            h.join("Library")
+                .join("Application Support")
+                .join("mcpelauncher")
+                .join("versions"),
+            h.join(".local")
+                .join("share")
+                .join("mcpelauncher")
+                .join("versions"),
+            h.join(".var")
+                .join("app")
+                .join("io.mrarm.mcpelauncher")
+                .join("data")
+                .join("mcpelauncher")
+                .join("versions"),
+        ] {
+            if candidate.is_dir() {
+                dirs.push(candidate);
+            }
+        }
+    }
+    dirs
+}
+
+#[cfg(not(target_os = "windows"))]
+fn find_unix_mcpelauncher() -> Option<UnixMcpelauncher> {
     #[cfg(target_os = "macos")]
     {
-        if Path::new("/Applications/MCPELauncher.app").is_dir() {
-            return true;
-        }
+        let mut app_candidates = vec![PathBuf::from("/Applications/MCPELauncher.app")];
         if let Ok(home) = std::env::var("HOME") {
-            if PathBuf::from(home)
-                .join("Applications/MCPELauncher.app")
-                .is_dir()
-            {
-                return true;
+            app_candidates.push(PathBuf::from(&home).join("Applications/MCPELauncher.app"));
+        }
+        app_candidates.push(unix_runtime_dir().join("MCPELauncher.app"));
+
+        for app_bundle in app_candidates {
+            if app_bundle.is_dir() {
+                let macos_dir = app_bundle.join("Contents").join("MacOS");
+                let client_bin = macos_dir.join("mcpelauncher-client");
+                let ui_bin = macos_dir.join("mcpelauncher-ui-qt");
+                return Some(UnixMcpelauncher::MacApp {
+                    app_bundle,
+                    client_bin: client_bin.is_file().then_some(client_bin),
+                    ui_bin: ui_bin.is_file().then_some(ui_bin),
+                });
             }
         }
     }
 
     for bin in [
+        "mcpelauncher-client",
+        "mcpelauncher-ui-qt",
+        "mcpelauncher-ui",
         "/usr/bin/mcpelauncher-client",
         "/usr/local/bin/mcpelauncher-client",
         "/opt/homebrew/bin/mcpelauncher-client",
+        "/usr/bin/mcpelauncher-ui-qt",
+        "/usr/local/bin/mcpelauncher-ui-qt",
     ] {
-        if Path::new(bin).is_file() {
-            return true;
-        }
-    }
-
-    if let Ok(output) = Command::new("which").arg("mcpelauncher-client").output() {
-        if output.status.success() && !output.stdout.is_empty() {
-            return true;
+        let p = Path::new(bin);
+        if p.is_absolute() {
+            if p.is_file() {
+                return Some(UnixMcpelauncher::Binary(p.to_path_buf()));
+            }
+        } else if let Some(found) = which_bin(bin) {
+            return Some(UnixMcpelauncher::Binary(found));
         }
     }
 
     #[cfg(target_os = "linux")]
     {
+        let mut search_dirs = vec![unix_runtime_dir()];
         if let Ok(home) = std::env::var("HOME") {
-            if PathBuf::from(home)
-                .join(".var/app/io.mrarm.mcpelauncher")
-                .is_dir()
-            {
-                return true;
+            let h = PathBuf::from(home);
+            search_dirs.push(h.join(".local").join("bin"));
+            search_dirs.push(h.join("Applications"));
+        }
+        for dir in search_dirs {
+            if let Ok(entries) = std::fs::read_dir(&dir) {
+                for entry in entries.flatten() {
+                    let p = entry.path();
+                    if p.is_file() {
+                        let name = p
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("")
+                            .to_ascii_lowercase();
+                        if name.ends_with(".appimage")
+                            && (name.contains("mcpelauncher")
+                                || name.contains("minecraft_bedrock_launcher"))
+                        {
+                            return Some(UnixMcpelauncher::AppImage(p));
+                        }
+                    }
+                }
             }
         }
+
+        if let Ok(home) = std::env::var("HOME") {
+            let h = PathBuf::from(home);
+            if h.join(".var/app/io.mrarm.mcpelauncher").is_dir()
+                || h.join(".local/share/flatpak/app/io.mrarm.mcpelauncher").is_dir()
+                || Path::new("/var/lib/flatpak/app/io.mrarm.mcpelauncher").is_dir()
+            {
+                return Some(UnixMcpelauncher::Flatpak("io.mrarm.mcpelauncher"));
+            }
+        }
+        if let Ok(out) = Command::new("flatpak")
+            .args(["info", "io.mrarm.mcpelauncher"])
+            .output()
+        {
+            if out.status.success() {
+                return Some(UnixMcpelauncher::Flatpak("io.mrarm.mcpelauncher"));
+            }
+        }
+    }
+
+    None
+}
+
+#[cfg(not(target_os = "windows"))]
+fn find_wine_binary() -> Option<PathBuf> {
+    for candidate in [
+        "wine64",
+        "wine",
+        "/opt/homebrew/bin/wine64",
+        "/opt/homebrew/bin/wine",
+        "/usr/local/bin/wine64",
+        "/usr/local/bin/wine",
+        "/Applications/CrossOver.app/Contents/SharedSupport/CrossOver/bin/wine",
+        "/usr/bin/wine64",
+        "/usr/bin/wine",
+    ] {
+        let p = Path::new(candidate);
+        if p.is_absolute() {
+            if p.is_file() {
+                return Some(p.to_path_buf());
+            }
+        } else if let Some(found) = which_bin(candidate) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "linux")]
+fn find_linux_x86_64_emulator() -> Option<PathBuf> {
+    for candidate in [
+        "box64",
+        "/usr/bin/box64",
+        "/usr/local/bin/box64",
+        "qemu-x86_64-static",
+        "qemu-x86_64",
+        "/usr/bin/qemu-x86_64-static",
+        "/usr/bin/qemu-x86_64",
+    ] {
+        let p = Path::new(candidate);
+        if p.is_absolute() {
+            if p.is_file() {
+                return Some(p.to_path_buf());
+            }
+        } else if let Some(found) = which_bin(candidate) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "macos")]
+fn clear_macos_quarantine(path: &Path) {
+    let _ = Command::new("xattr")
+        .args(["-dr", "com.apple.quarantine"])
+        .arg(path)
+        .output();
+}
+
+#[cfg(not(target_os = "windows"))]
+fn store_client_installed() -> bool {
+    if find_unix_mcpelauncher().is_some() {
+        return true;
     }
 
     get_uwp_mojang_dir().is_some()
@@ -377,6 +576,7 @@ pub struct BedrockVersionInspection {
     pub main_executable: Option<PathBuf>,
     pub manifest_path: Option<PathBuf>,
     pub is_server: bool,
+    pub is_android_apk: bool,
     pub package_file: Option<PathBuf>,
 }
 
@@ -506,6 +706,16 @@ pub fn inspect_bedrock_version_dir(dir: &Path) -> BedrockVersionInspection {
         insp.is_valid = true;
     }
 
+    // Check extracted Android APK structure used by MCPELauncher on Linux/macOS
+    for abi in ["x86_64", "arm64-v8a", "armeabi-v7a", "x86"] {
+        if dir.join("lib").join(abi).join("libminecraftpe.so").is_file() {
+            insp.is_android_apk = true;
+            insp.is_server = false;
+            insp.is_valid = true;
+            break;
+        }
+    }
+
     // 3. Scan subdirectories (depth 1 to 2) if not found in root
     if insp.main_executable.is_none() || insp.manifest_path.is_none() {
         if let Ok(sub_entries) = std::fs::read_dir(dir) {
@@ -571,8 +781,12 @@ pub fn inspect_bedrock_version_dir(dir: &Path) -> BedrockVersionInspection {
                         || ext == "msix"
                         || ext == "msixvc"
                         || ext == "inspack"
+                        || ext == "apk"
                         || ext == "zip"
                     {
+                        if ext == "apk" {
+                            insp.is_android_apk = true;
+                        }
                         if insp.package_file.is_none() {
                             insp.package_file = Some(p);
                         }
@@ -648,6 +862,8 @@ pub fn get_bedrock_status(game_root: &Path) -> BedrockStatus {
                         Some("msixvc".to_string())
                     } else if let Some(ref ext) = pkg_ext {
                         Some(ext.clone())
+                    } else if insp.is_android_apk {
+                        Some("apk".to_string())
                     } else if insp.is_server {
                         Some("bds".to_string())
                     } else if insp.main_executable.is_some() {
@@ -679,6 +895,33 @@ pub fn get_bedrock_status(game_root: &Path) -> BedrockStatus {
                     });
                 } else {
                     leftover_versions.push(name);
+                }
+            }
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        for mcpe_dir in mcpelauncher_versions_dirs() {
+            if let Ok(entries) = std::fs::read_dir(&mcpe_dir) {
+                for entry in entries.flatten() {
+                    if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                        let name = entry.file_name().to_string_lossy().to_string();
+                        let dir = entry.path();
+                        let insp = inspect_bedrock_version_dir(&dir);
+                        if insp.is_valid && !installed_versions.contains(&name) {
+                            standalone_installed = true;
+                            installed_versions.push(name.clone());
+                            version_details.push(BedrockInstalledVersionDetail {
+                                id: name.clone(),
+                                name: format!("Minecraft 基岩版 {name} (MCPELauncher)"),
+                                is_server: false,
+                                package_file: None,
+                                package_type: Some("apk".to_string()),
+                                is_gdk: false,
+                            });
+                        }
+                    }
                 }
             }
         }
@@ -743,27 +986,40 @@ struct BdsPlatformGroup {
 }
 
 /// Mojang's BDS download directory for the platform this binary runs on.
-/// Empty when the platform has no official server build (macOS).
+/// Linux uses `bin-linux` (native on x86_64, via Box64/QEMU on ARM64);
+/// macOS uses `bin-win` (runnable via Wine/CrossOver/Whisky).
 fn bds_binary_dir() -> &'static str {
-    if cfg!(target_os = "windows") {
-        "bin-win"
-    } else if cfg!(target_os = "linux") && cfg!(target_arch = "x86_64") {
-        // Mojang only ships an Ubuntu x86_64 server build.
+    if cfg!(target_os = "linux") {
         "bin-linux"
     } else {
-        ""
+        "bin-win"
     }
 }
 
-/// The curated catalog carries Windows Store packages. On other platforms only
-/// native BDS entries can actually be installed and launched.
+/// The curated catalog carries Windows Store packages. On Linux and macOS only
+/// BDS / Android APK entries can be installed and launched.
 fn platform_bedrock_items(items: Vec<BedrockVersionItem>) -> Vec<BedrockVersionItem> {
     if cfg!(target_os = "windows") {
         return items;
     }
+    let target_bin = bds_binary_dir();
     items
         .into_iter()
-        .filter(|item| item.build_type.as_deref() == Some("BDS"))
+        .filter(|item| {
+            matches!(
+                item.build_type.as_deref(),
+                Some("BDS") | Some("APK") | Some("MCPELauncher")
+            )
+        })
+        .map(|mut item| {
+            if item.build_type.as_deref() == Some("BDS") {
+                item.download_url = item
+                    .download_url
+                    .replace("/bin-win/", &format!("/{target_bin}/"))
+                    .replace("/bin-linux/", &format!("/{target_bin}/"));
+            }
+            item
+        })
         .collect()
 }
 
@@ -1959,11 +2215,6 @@ static BEDROCK_VERSIONS_MEMORY_CACHE: std::sync::Mutex<
 pub async fn get_bedrock_versions_async(api_source: Option<&str>) -> Vec<BedrockVersionItem> {
     let source = api_source.unwrap_or("mcappx");
 
-    if !cfg!(any(target_os = "windows", target_os = "linux")) {
-        // No official Bedrock server or client runtime on this platform.
-        return Vec::new();
-    }
-
     if source == "azure_mirror" || source == "mcserverjars" {
         return platform_bedrock_items(get_curated_fallback_versions());
     }
@@ -2493,6 +2744,13 @@ fn spawn_bedrock_exe(exe: &Path, working_dir: &Path, is_console: bool) -> Result
 
     #[cfg(not(target_os = "windows"))]
     {
+        let _ = is_console;
+
+        #[cfg(target_os = "macos")]
+        {
+            clear_macos_quarantine(working_dir);
+        }
+
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -2504,14 +2762,79 @@ fn spawn_bedrock_exe(exe: &Path, working_dir: &Path, is_console: bool) -> Result
                     let _ = std::fs::set_permissions(exe, perms);
                 }
             }
+            if let Ok(entries) = std::fs::read_dir(working_dir) {
+                for entry in entries.flatten() {
+                    let p = entry.path();
+                    if let Some(ext) = p.extension().and_then(|s| s.to_str()) {
+                        if ext.eq_ignore_ascii_case("so") || ext.eq_ignore_ascii_case("dylib") {
+                            if let Ok(meta) = std::fs::metadata(&p) {
+                                let mut perms = meta.permissions();
+                                let mode = perms.mode();
+                                if mode & 0o111 == 0 {
+                                    perms.set_mode(mode | 0o755);
+                                    let _ = std::fs::set_permissions(&p, perms);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
 
-        let mut cmd = Command::new(exe);
+        let is_windows_exe = exe
+            .extension()
+            .and_then(|s| s.to_str())
+            .map(|e| e.eq_ignore_ascii_case("exe"))
+            .unwrap_or(false);
+
+        let mut cmd = if is_windows_exe {
+            let wine = find_wine_binary().ok_or_else(|| {
+                #[cfg(target_os = "macos")]
+                {
+                    "当前为 Windows 基岩版核心 (.exe)，macOS 需要 Wine / CrossOver / Whisky 才能运行。请先安装 Wine (brew install --cask wine-stable) 或 CrossOver，或安装 MCPELauncher 运行安卓版基岩客户端。".to_string()
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    "当前为 Windows 基岩版核心 (.exe)，Linux 需要 Wine 才能运行。请安装 wine64，或下载 Linux 原生 BDS 服务端 / 使用 MCPELauncher。".to_string()
+                }
+            })?;
+            let mut c = Command::new(wine);
+            c.arg(exe);
+            c
+        } else {
+            #[cfg(all(target_os = "linux", not(target_arch = "x86_64")))]
+            {
+                // Mojang Linux BDS ships x86_64 ELF; use box64 / qemu-x86_64 on ARM64 Linux.
+                let is_x86_64_elf = std::fs::read(exe)
+                    .map(|bytes| bytes.len() >= 20 && &bytes[..4] == b"\x7fELF" && bytes[18] == 62)
+                    .unwrap_or(false);
+                if is_x86_64_elf {
+                    let emu = find_linux_x86_64_emulator().ok_or_else(|| {
+                        "当前 Linux 设备为非 x86_64 架构，运行官方 Linux BDS (x86_64) 需要安装 box64 或 qemu-x86_64。".to_string()
+                    })?;
+                    let mut c = Command::new(emu);
+                    c.arg(exe);
+                    c
+                } else {
+                    Command::new(exe)
+                }
+            }
+            #[cfg(not(all(target_os = "linux", not(target_arch = "x86_64"))))]
+            {
+                Command::new(exe)
+            }
+        };
+
         cmd.current_dir(working_dir);
 
         #[cfg(target_os = "linux")]
         {
-            cmd.env("LD_LIBRARY_PATH", working_dir);
+            let wd = working_dir.to_string_lossy().to_string();
+            let ld_path = match std::env::var("LD_LIBRARY_PATH") {
+                Ok(existing) if !existing.is_empty() => format!("{wd}:{existing}"),
+                _ => wd,
+            };
+            cmd.env("LD_LIBRARY_PATH", ld_path);
         }
 
         cmd.spawn()
@@ -2944,15 +3267,67 @@ pub fn check_bedrockboot_dependencies(force: bool) -> BedrockFullDependencyRepor
 
     #[cfg(not(target_os = "windows"))]
     {
-        BedrockFullDependencyReport {
-            all_satisfied: true,
+        let mcpelauncher_ok = find_unix_mcpelauncher().is_some();
+        let wine_ok = find_wine_binary().is_some();
+        let mut items = vec![
+            BedrockDependencyItem {
+                key: "mcpelauncher".to_string(),
+                name: "MCPELauncher 基岩版客户端运行环境".to_string(),
+                required: true,
+                installed: mcpelauncher_ok,
+                version: None,
+                min_version: None,
+                fix_hint: if cfg!(target_os = "macos") {
+                    "自动下载安装 MCPELauncher.app (支持运行安卓版基岩客户端 APK)".to_string()
+                } else {
+                    "自动下载安装 MCPELauncher AppImage 或使用 Flatpak (io.mrarm.mcpelauncher)"
+                        .to_string()
+                },
+            },
+            BedrockDependencyItem {
+                key: "wine".to_string(),
+                name: "Wine / CrossOver 兼容层 (运行 Windows BDS/核心)".to_string(),
+                required: false,
+                installed: wine_ok,
+                version: None,
+                min_version: None,
+                fix_hint: if cfg!(target_os = "macos") {
+                    "可选：安装 Wine (brew install --cask wine-stable) 或 CrossOver / Whisky"
+                        .to_string()
+                } else {
+                    "可选：安装 wine64 以兼容运行 Windows 版 BDS 或 .exe 核心".to_string()
+                },
+            },
+        ];
+
+        #[cfg(all(target_os = "linux", not(target_arch = "x86_64")))]
+        {
+            let emu_ok = find_linux_x86_64_emulator().is_some();
+            items.push(BedrockDependencyItem {
+                key: "box64".to_string(),
+                name: "Box64 / QEMU x86_64 转译层 (ARM64 运行 Linux BDS)".to_string(),
+                required: false,
+                installed: emu_ok,
+                version: None,
+                min_version: None,
+                fix_hint: "ARM64 设备运行官方 Linux BDS 需要安装 box64 或 qemu-x86_64".to_string(),
+            });
+        }
+
+        let report = BedrockFullDependencyReport {
+            all_satisfied: mcpelauncher_ok,
             developer_mode: true,
-            vc_redist_x64: true,
+            vc_redist_x64: wine_ok,
             gaming_services: true,
             xbox_app: true,
-            uwp_client: false,
-            items: Vec::new(),
+            uwp_client: mcpelauncher_ok,
+            items,
+        };
+
+        if let Ok(mut guard) = DEPENDENCY_CACHE.lock() {
+            *guard = Some((Instant::now(), report.clone()));
         }
+        report
     }
 }
 
@@ -2998,6 +3373,13 @@ pub fn auto_fix_bedrockboot_dependencies(
 
     #[cfg(not(target_os = "windows"))]
     {
+        if find_unix_mcpelauncher().is_none() {
+            if let Err(err) = provision_unix_mcpelauncher(app) {
+                emit_bedrock_log(app, format!("【自动修复】安装 MCPELauncher 失败: {err}"));
+            }
+        }
+        invalidate_runtime_cache();
+        invalidate_dependency_cache();
         check_bedrockboot_dependencies(true)
     }
 }
@@ -3232,7 +3614,7 @@ pub fn get_bedrock_runtime_status(force: bool) -> BedrockRuntimeStatus {
             gaming_services_installed: true,
             minecraft_uwp_installed,
             winget_available: false,
-            ready: true,
+            ready: minecraft_uwp_installed,
         }
     };
 
@@ -3261,11 +3643,6 @@ fn open_store_page(product_id: &str) -> Result<(), String> {
         .spawn()
         .map(|_| ())
         .map_err(|e| format!("打开 Microsoft Store 页面失败: {e}"))
-}
-
-#[cfg(not(target_os = "windows"))]
-fn open_store_page(_product_id: &str) -> Result<(), String> {
-    Err("Microsoft Store 仅在 Windows 平台可用".to_string())
 }
 
 #[cfg(target_os = "windows")]
@@ -3666,11 +4043,6 @@ fn launch_registered_client() -> Option<Result<String, String>> {
     )
 }
 
-#[cfg(not(target_os = "windows"))]
-fn launch_registered_client() -> Option<Result<String, String>> {
-    None
-}
-
 /// Activates a registered Minecraft package by its app model id.
 ///
 /// There is deliberately no `minecraft:` protocol fallback: when no package
@@ -3837,8 +4209,238 @@ pub fn provision_bedrock_runtime(app: Option<&crate::bridge::AppHandle>) -> Bedr
 
     #[cfg(not(target_os = "windows"))]
     {
+        if find_unix_mcpelauncher().is_none() {
+            let _ = provision_unix_mcpelauncher(app);
+        }
+        invalidate_runtime_cache();
         get_bedrock_runtime_status(true)
     }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn provision_unix_mcpelauncher(
+    app: Option<&crate::bridge::AppHandle>,
+) -> Result<String, String> {
+    if find_unix_mcpelauncher().is_some() {
+        return Ok("MCPELauncher 运行环境已就绪".to_string());
+    }
+
+    emit_bedrock_log(app, "未检测到 MCPELauncher，正在自动获取适用于当前系统的基岩版运行环境…");
+
+    let run_fut = async {
+        let client = reqwest::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(10))
+            .timeout(std::time::Duration::from_secs(120))
+            .build()
+            .map_err(|e| format!("创建 HTTP 客户端失败: {e}"))?;
+
+        let release_urls = [
+            "https://api.github.com/repos/minecraft-linux/mcpelauncher-manifest/releases/latest",
+            "https://ghproxy.net/https://api.github.com/repos/minecraft-linux/mcpelauncher-manifest/releases/latest",
+        ];
+
+        let mut release_json: Option<serde_json::Value> = None;
+        for url in release_urls {
+            if let Ok(resp) = client
+                .get(url)
+                .header("User-Agent", "CobbleLauncher")
+                .send()
+                .await
+            {
+                if resp.status().is_success() {
+                    if let Ok(v) = resp.json::<serde_json::Value>().await {
+                        release_json = Some(v);
+                        break;
+                    }
+                }
+            }
+        }
+
+        let release = release_json.ok_or_else(|| {
+            "无法从 GitHub 获取 MCPELauncher 最新版本元数据，请检查网络连接或手动安装 MCPELauncher。".to_string()
+        })?;
+
+        let assets = release
+            .get("assets")
+            .and_then(|v| v.as_array())
+            .ok_or_else(|| "MCPELauncher 发布元数据缺少 assets 列表".to_string())?;
+
+        let download_asset_url = {
+            #[cfg(target_os = "macos")]
+            {
+                assets
+                    .iter()
+                    .filter_map(|a| {
+                        let name = a.get("name")?.as_str()?;
+                        let url = a.get("browser_download_url")?.as_str()?;
+                        if name.to_ascii_lowercase().ends_with(".dmg") {
+                            Some(url.to_string())
+                        } else {
+                            None
+                        }
+                    })
+                    .next()
+            }
+            #[cfg(target_os = "linux")]
+            {
+                assets
+                    .iter()
+                    .filter_map(|a| {
+                        let name = a.get("name")?.as_str()?;
+                        let url = a.get("browser_download_url")?.as_str()?;
+                        let lower = name.to_ascii_lowercase();
+                        if !lower.ends_with(".appimage") {
+                            return None;
+                        }
+                        if cfg!(target_arch = "aarch64") {
+                            if lower.contains("arm64") || lower.contains("aarch64") {
+                                return Some(url.to_string());
+                            }
+                        } else if lower.contains("x86_64") || lower.contains("amd64") {
+                            return Some(url.to_string());
+                        }
+                        None
+                    })
+                    .next()
+            }
+            #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+            {
+                None::<String>
+            }
+        }
+        .ok_or_else(|| "未找到适配当前系统架构的 MCPELauncher 安装包".to_string())?;
+
+        let runtime_dir = unix_runtime_dir();
+        tokio::fs::create_dir_all(&runtime_dir)
+            .await
+            .map_err(|e| format!("创建运行环境目录失败: {e}"))?;
+
+        #[cfg(target_os = "macos")]
+        let target_pkg = runtime_dir.join("mcpelauncher.dmg");
+        #[cfg(not(target_os = "macos"))]
+        let target_pkg = runtime_dir.join("mcpelauncher.AppImage");
+
+        emit_bedrock_log(app, format!("正在下载 MCPELauncher: {download_asset_url}"));
+        let candidate_dl_urls = [
+            download_asset_url.clone(),
+            format!("https://ghproxy.net/{download_asset_url}"),
+        ];
+        let mut bytes_written = false;
+        for dl_url in candidate_dl_urls {
+            if let Ok(resp) = client
+                .get(&dl_url)
+                .header("User-Agent", "CobbleLauncher")
+                .send()
+                .await
+            {
+                if resp.status().is_success() {
+                    if let Ok(data) = resp.bytes().await {
+                        if tokio::fs::write(&target_pkg, &data).await.is_ok() {
+                            bytes_written = true;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        if !bytes_written {
+            return Err("下载 MCPELauncher 安装包失败".to_string());
+        }
+
+        #[cfg(target_os = "macos")]
+        {
+            let mount_point = runtime_dir.join("dmg_mount");
+            let _ = tokio::fs::create_dir_all(&mount_point).await;
+            let attach = Command::new("hdiutil")
+                .args(["attach", "-nobrowse", "-readonly", "-mountpoint"])
+                .arg(&mount_point)
+                .arg(&target_pkg)
+                .output()
+                .map_err(|e| format!("挂载 DMG 失败: {e}"))?;
+            if !attach.status.success() {
+                return Err(format!(
+                    "挂载 MCPELauncher.dmg 失败: {}",
+                    String::from_utf8_lossy(&attach.stderr)
+                ));
+            }
+
+            let src_app = mount_point.join("MCPELauncher.app");
+            let dest_app = if let Ok(home) = std::env::var("HOME") {
+                let user_apps = PathBuf::from(home).join("Applications");
+                let _ = std::fs::create_dir_all(&user_apps);
+                user_apps.join("MCPELauncher.app")
+            } else {
+                runtime_dir.join("MCPELauncher.app")
+            };
+
+            if dest_app.exists() {
+                let _ = std::fs::remove_dir_all(&dest_app);
+            }
+            let cp = Command::new("cp")
+                .args(["-R"])
+                .arg(&src_app)
+                .arg(&dest_app)
+                .output();
+            let _ = Command::new("hdiutil").args(["detach"]).arg(&mount_point).output();
+            let _ = std::fs::remove_dir_all(&mount_point);
+            let _ = std::fs::remove_file(&target_pkg);
+
+            match cp {
+                Ok(out) if out.status.success() => {
+                    clear_macos_quarantine(&dest_app);
+                    emit_bedrock_log(
+                        app,
+                        format!("MCPELauncher 已安装到 {}", dest_app.display()),
+                    );
+                    Ok(format!("MCPELauncher 已安装到 {}", dest_app.display()))
+                }
+                Ok(out) => Err(format!(
+                    "复制 MCPELauncher.app 失败: {}",
+                    String::from_utf8_lossy(&out.stderr)
+                )),
+                Err(e) => Err(format!("安装 MCPELauncher.app 失败: {e}")),
+            }
+        }
+
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if let Ok(meta) = std::fs::metadata(&target_pkg) {
+                let mut perms = meta.permissions();
+                perms.set_mode(0o755);
+                let _ = std::fs::set_permissions(&target_pkg, perms);
+            }
+            emit_bedrock_log(
+                app,
+                format!("MCPELauncher AppImage 已就绪: {}", target_pkg.display()),
+            );
+            Ok(format!("MCPELauncher AppImage 已就绪: {}", target_pkg.display()))
+        }
+
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        {
+            Err("当前系统不支持自动安装 MCPELauncher".to_string())
+        }
+    };
+
+    let res = if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        tokio::task::block_in_place(|| handle.block_on(run_fut))
+    } else {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| format!("初始化异步运行时失败: {e}"))?
+            .block_on(run_fut)
+    };
+
+    if res.is_ok() {
+        invalidate_runtime_cache();
+        invalidate_dependency_cache();
+        if let Ok(mut guard) = UWP_CACHE.lock() {
+            *guard = None;
+        }
+    }
+    res
 }
 
 #[cfg(target_os = "windows")]
@@ -3938,15 +4540,6 @@ fn auto_handle_msixvc_package(
     Ok(format!(
         "{version_id} 为 Xbox GDK 加密包 (.msixvc)，必须由微软官方客户端承载，启动器无法直接解包运行。\n✔ 已自动检查 Xbox 与游戏服务环境，不会打开 Microsoft Store 安装游戏；\n✔ 请改选同版本的「UWP / AppX 核心」：启动器会解包并在本机以开发模式注册后直接启动，不经过 Microsoft Store；\n✔ 本次没有额外下载任何核心，以免重复占用磁盘。"
     ))
-}
-
-#[cfg(not(target_os = "windows"))]
-fn auto_handle_msixvc_package(
-    _app: Option<&crate::bridge::AppHandle>,
-    _game_root: &Path,
-    _version_id: &str,
-) -> Result<String, String> {
-    Err("Xbox GDK 加密包仅支持在 Windows 平台运行".to_string())
 }
 
 // ---------------------------------------------------------------------------
@@ -4264,6 +4857,7 @@ fn ensure_and_launch_uwp(
 /// Finds the newest standalone core below `<game_root>/bedrock/versions`. When
 /// `prefer_bds` is set a BDS (server) core wins over unpacked AppX/client cores,
 /// which is what offline accounts need: they cannot sign in to the Store client.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 fn find_installed_standalone_core(
     game_root: &Path,
     prefer_bds: bool,
@@ -4382,6 +4976,7 @@ fn launch_installed_client_core(
 
 /// Offline accounts launch Bedrock on a standalone core. When none is present the
 /// BDS core is downloaded in the background and reported through the launch log.
+#[cfg(target_os = "windows")]
 fn start_bds_core_deployment(
     app: Option<&crate::bridge::AppHandle>,
     game_root: &Path,
@@ -4415,6 +5010,7 @@ fn start_bds_core_deployment(
 /// Offline launches prefer an installed BDS core, then a downloaded UWP/AppX or
 /// GDK client core, and only fall back to deploying a new BDS core when neither
 /// exists. This keeps UWP/GDK cores the user downloaded playable.
+#[cfg(target_os = "windows")]
 fn launch_offline_bedrock_core(
     app: Option<&crate::bridge::AppHandle>,
     game_root: &Path,
@@ -4625,8 +5221,19 @@ pub fn launch_bedrock_edition(
 
     #[cfg(not(target_os = "windows"))]
     {
+        let _ = offline_account;
         let _ = sync_portable_content_to_clients(game_root);
         let bedrock_versions_dir = game_root.join("bedrock").join("versions");
+        let data_dir = client_mojang_dirs(game_root, true)
+            .into_iter()
+            .next()
+            .and_then(|com_mojang| {
+                // com.mojang is usually `<data_dir>/games/com.mojang`; walk up to `<data_dir>`.
+                com_mojang
+                    .parent()
+                    .and_then(|games| games.parent())
+                    .map(|p| p.to_path_buf())
+            });
 
         // 1. If explicit version requested
         if let Some(vid) = version_id.filter(|s| !s.trim().is_empty()) {
@@ -4637,14 +5244,45 @@ pub fn launch_bedrock_edition(
                 .trim_start_matches("基岩版 ")
                 .trim();
 
-            if clean_vid.eq_ignore_ascii_case("uwp") || clean_vid.eq_ignore_ascii_case("client") {
-                if let Some(msg) = launch_unix_client() {
+            if clean_vid.eq_ignore_ascii_case("uwp")
+                || clean_vid.eq_ignore_ascii_case("bedrock-uwp")
+                || clean_vid.eq_ignore_ascii_case("client")
+            {
+                if let Some(msg) = launch_unix_client(None, data_dir.as_deref()) {
                     return Ok(msg);
                 }
+                if let Ok(_) = provision_unix_mcpelauncher(app) {
+                    if let Some(msg) = launch_unix_client(None, data_dir.as_deref()) {
+                        return Ok(msg);
+                    }
+                }
             } else {
-                let target_dir = resolve_bedrock_version_dir(game_root, clean_vid);
+                let mut target_dir = resolve_bedrock_version_dir(game_root, clean_vid);
+                if !target_dir.is_dir() {
+                    for mcpe_dir in mcpelauncher_versions_dirs() {
+                        let candidate = mcpe_dir.join(clean_vid);
+                        if candidate.is_dir() {
+                            target_dir = candidate;
+                            break;
+                        }
+                    }
+                }
+
                 if target_dir.is_dir() {
                     let insp = inspect_bedrock_version_dir(&target_dir);
+                    if insp.is_android_apk {
+                        if let Some(apk) = insp.package_file.as_ref() {
+                            extract_apk_for_mcpelauncher(apk, &target_dir)?;
+                        }
+                        if find_unix_mcpelauncher().is_none() {
+                            provision_unix_mcpelauncher(app)?;
+                        }
+                        if let Some(msg) =
+                            launch_unix_client(Some(&target_dir), data_dir.as_deref())
+                        {
+                            return Ok(msg);
+                        }
+                    }
                     if let Some(exe) = insp.main_executable {
                         let work_dir = exe.parent().unwrap_or(&target_dir);
                         spawn_bedrock_exe(&exe, work_dir, insp.is_server)?;
@@ -4662,11 +5300,14 @@ pub fn launch_bedrock_edition(
         // 2. Launch any installed standalone core in <game_root>/bedrock/versions
         if let Ok(entries) = std::fs::read_dir(&bedrock_versions_dir) {
             let mut candidates = Vec::new();
+            let mut apk_candidates = Vec::new();
             for entry in entries.flatten() {
                 if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
                     let dir = entry.path();
                     let insp = inspect_bedrock_version_dir(&dir);
-                    if let Some(exe) = insp.main_executable {
+                    if insp.is_android_apk {
+                        apk_candidates.push((dir.clone(), insp.package_file, insp.folder_name));
+                    } else if let Some(exe) = insp.main_executable {
                         let work_dir = exe.parent().unwrap_or(&dir).to_path_buf();
                         candidates.push((exe, work_dir, insp.is_server, insp.folder_name));
                     }
@@ -4682,14 +5323,32 @@ pub fn launch_bedrock_edition(
                 };
                 return Ok(format!("已启动本地基岩版{type_desc} ({name})"));
             }
+
+            apk_candidates.sort_by(|a, b| b.2.cmp(&a.2));
+            if let Some((dir, pkg, _name)) = apk_candidates.into_iter().next() {
+                if let Some(apk) = pkg.as_ref() {
+                    extract_apk_for_mcpelauncher(apk, &dir)?;
+                }
+                if find_unix_mcpelauncher().is_none() {
+                    provision_unix_mcpelauncher(app)?;
+                }
+                if let Some(msg) = launch_unix_client(Some(&dir), data_dir.as_deref()) {
+                    return Ok(msg);
+                }
+            }
         }
 
-        // 3. Fall back to launching system MCPELauncher client if available
-        if let Some(msg) = launch_unix_client() {
+        // 3. Fall back to launching system MCPELauncher client if available (or auto-provision it)
+        if let Some(msg) = launch_unix_client(None, data_dir.as_deref()) {
             return Ok(msg);
         }
+        if let Ok(_) = provision_unix_mcpelauncher(app) {
+            if let Some(msg) = launch_unix_client(None, data_dir.as_deref()) {
+                return Ok(msg);
+            }
+        }
 
-        Err("未检测到适用于当前系统 (macOS/Linux) 的基岩版运行环境。\n您可在“下载”页面下载基岩版核心/BDS服务端，或安装 MCPELauncher (Minecraft Bedrock for Linux / macOS)。".to_string())
+        Err("未检测到适用于当前系统 (macOS/Linux) 的基岩版运行环境，且自动获取 MCPELauncher 失败。\n您可在“下载”页面下载 BDS 服务端核心，或手动安装 MCPELauncher (Minecraft Bedrock for Linux / macOS)。".to_string())
     }
 }
 
@@ -5958,50 +6617,122 @@ fn client_mojang_dirs(game_root: &Path, create: bool) -> Vec<PathBuf> {
 }
 
 #[cfg(not(target_os = "windows"))]
-fn launch_unix_client() -> Option<String> {
-    #[cfg(target_os = "macos")]
-    {
-        for app_path in [
-            "/Applications/MCPELauncher.app",
-            "~/Applications/MCPELauncher.app",
-        ] {
-            let p = if app_path.starts_with("~/") {
-                if let Ok(h) = std::env::var("HOME") {
-                    PathBuf::from(h).join(&app_path[2..])
-                } else {
-                    PathBuf::from(app_path)
+fn extract_apk_for_mcpelauncher(apk_path: &Path, dest_dir: &Path) -> Result<(), String> {
+    let has_lib = ["x86_64", "arm64-v8a", "armeabi-v7a", "x86"]
+        .iter()
+        .any(|abi| dest_dir.join("lib").join(abi).join("libminecraftpe.so").is_file());
+    if has_lib {
+        return Ok(());
+    }
+    let file = File::open(apk_path).map_err(|e| format!("无法打开 APK 文件: {e}"))?;
+    let mut archive =
+        zip::ZipArchive::new(file).map_err(|e| format!("解析 APK 压缩包失败: {e}"))?;
+    for i in 0..archive.len() {
+        let mut entry = archive
+            .by_index(i)
+            .map_err(|e| format!("读取 APK 条目失败: {e}"))?;
+        let Some(rel) = entry.enclosed_name() else {
+            continue;
+        };
+        let outpath = dest_dir.join(rel);
+        if entry.is_dir() {
+            let _ = std::fs::create_dir_all(&outpath);
+        } else {
+            if let Some(p) = outpath.parent() {
+                let _ = std::fs::create_dir_all(p);
+            }
+            let mut outfile =
+                File::create(&outpath).map_err(|e| format!("解压 APK 文件失败: {e}"))?;
+            std::io::copy(&mut entry, &mut outfile)
+                .map_err(|e| format!("写入 APK 文件失败: {e}"))?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "windows"))]
+fn launch_unix_client(
+    version_dir: Option<&Path>,
+    data_dir: Option<&Path>,
+) -> Option<String> {
+    let launcher = find_unix_mcpelauncher()?;
+
+    match launcher {
+        #[cfg(target_os = "macos")]
+        UnixMcpelauncher::MacApp {
+            app_bundle,
+            client_bin,
+            ui_bin,
+        } => {
+            clear_macos_quarantine(&app_bundle);
+            if let (Some(vdir), Some(client)) = (version_dir, client_bin.as_ref()) {
+                let mut cmd = Command::new(client);
+                if let Some(ddir) = data_dir {
+                    cmd.arg("-dg").arg(ddir);
                 }
-            } else {
-                PathBuf::from(app_path)
-            };
-            if p.is_dir() {
-                if Command::new("open").arg("-a").arg(&p).spawn().is_ok() {
-                    return Some("已通过 macOS 启动 MCPELauncher 基岩版客户端".to_string());
+                cmd.arg(vdir);
+                if cmd.spawn().is_ok() {
+                    return Some(format!(
+                        "已通过 MCPELauncher 启动基岩版客户端 ({})",
+                        vdir.file_name().and_then(|n| n.to_str()).unwrap_or("APK")
+                    ));
+                }
+            }
+            if Command::new("open").arg("-a").arg(&app_bundle).spawn().is_ok() {
+                return Some("已通过 macOS 启动 MCPELauncher 基岩版客户端".to_string());
+            }
+            if let Some(ui) = ui_bin {
+                if Command::new(ui).spawn().is_ok() {
+                    return Some("已启动 MCPELauncher 基岩版客户端".to_string());
                 }
             }
         }
-    }
-
-    for bin in [
-        "mcpelauncher-client",
-        "mcpelauncher-ui",
-        "/usr/bin/mcpelauncher-client",
-        "/usr/local/bin/mcpelauncher-client",
-        "/opt/homebrew/bin/mcpelauncher-client",
-    ] {
-        if Command::new(bin).spawn().is_ok() {
-            return Some("已启动 MCPELauncher 基岩版客户端".to_string());
+        UnixMcpelauncher::Binary(bin) => {
+            let mut cmd = Command::new(&bin);
+            if let Some(vdir) = version_dir {
+                if bin
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .map(|s| s.contains("client"))
+                    .unwrap_or(false)
+                {
+                    if let Some(ddir) = data_dir {
+                        cmd.arg("-dg").arg(ddir);
+                    }
+                    cmd.arg(vdir);
+                }
+            }
+            if cmd.spawn().is_ok() {
+                return Some("已启动 MCPELauncher 基岩版客户端".to_string());
+            }
         }
-    }
-
-    #[cfg(target_os = "linux")]
-    {
-        if Command::new("flatpak")
-            .args(["run", "io.mrarm.mcpelauncher"])
-            .spawn()
-            .is_ok()
-        {
-            return Some("已通过 Flatpak 启动 MCPELauncher 基岩版客户端".to_string());
+        #[cfg(target_os = "linux")]
+        UnixMcpelauncher::AppImage(appimage) => {
+            use std::os::unix::fs::PermissionsExt;
+            if let Ok(meta) = std::fs::metadata(&appimage) {
+                let mut perms = meta.permissions();
+                if perms.mode() & 0o111 == 0 {
+                    perms.set_mode(perms.mode() | 0o755);
+                    let _ = std::fs::set_permissions(&appimage, perms);
+                }
+            }
+            if Command::new(&appimage)
+                .env("APPIMAGE_EXTRACT_AND_RUN", "1")
+                .spawn()
+                .is_ok()
+            {
+                return Some("已通过 AppImage 启动 MCPELauncher 基岩版客户端".to_string());
+            }
+        }
+        #[cfg(target_os = "linux")]
+        UnixMcpelauncher::Flatpak(app_id) => {
+            if Command::new("flatpak")
+                .args(["run", app_id])
+                .spawn()
+                .is_ok()
+            {
+                return Some("已通过 Flatpak 启动 MCPELauncher 基岩版客户端".to_string());
+            }
         }
     }
 

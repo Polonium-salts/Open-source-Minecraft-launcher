@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 
+#[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 static JAVA_CACHE: Mutex<Option<(Instant, PathBuf, Vec<JavaInstall>)>> = Mutex::new(None);

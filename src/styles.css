@@ -620,6 +620,23 @@
   background-color: rgba(var(--primary-rgb), 0.08) !important;
 }
 
+/* Chromium 108 fallback for data-[state=active] primary opacity utilities */
+.data-\[state\=active\]\:bg-primary\/10[data-state="active"] {
+  background-color: rgba(var(--primary-rgb, 155, 221, 107), 0.1) !important;
+}
+.light .data-\[state\=active\]\:bg-primary\/10[data-state="active"] {
+  background-color: rgba(var(--primary-rgb), 0.14) !important;
+}
+.data-\[state\=active\]\:border-primary\/50[data-state="active"] {
+  border-color: rgba(var(--primary-rgb, 155, 221, 107), 0.5) !important;
+}
+.light .data-\[state\=active\]\:border-primary\/50[data-state="active"] {
+  border-color: rgba(var(--primary-rgb), 0.65) !important;
+}
+.data-\[state\=active\]\:text-primary[data-state="active"] {
+  color: var(--primary) !important;
+}
+
 /* ---------------------------------------------------------------------------
  * WCAG AA text contrast
  * --------------------------------------------------------------------------- */
