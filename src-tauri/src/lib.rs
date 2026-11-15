@@ -32,6 +32,7 @@ use std::time::Duration;
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 
+#[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// 进程启动后，Java 可能还在加载资源，窗口尚未出现。这里按 PID 枚举

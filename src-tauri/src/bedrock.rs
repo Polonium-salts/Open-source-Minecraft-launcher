@@ -510,7 +510,7 @@ fn find_wine_binary() -> Option<PathBuf> {
     None
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(target_arch = "x86_64")))]
 fn find_linux_x86_64_emulator() -> Option<PathBuf> {
     for candidate in [
         "box64",
@@ -3000,6 +3000,7 @@ pub fn ensure_game_input_installed(work_dir: &Path, app: Option<&crate::bridge::
 #[cfg(not(target_os = "windows"))]
 pub fn ensure_game_input_installed(_work_dir: &Path, _app: Option<&crate::bridge::AppHandle>) {}
 
+#[cfg(target_os = "windows")]
 fn compare_windows_versions(v1: &str, v2: &str) -> std::cmp::Ordering {
     let parse_nums = |s: &str| -> Vec<u64> {
         s.split('.')
@@ -3269,6 +3270,7 @@ pub fn check_bedrockboot_dependencies(force: bool) -> BedrockFullDependencyRepor
     {
         let mcpelauncher_ok = find_unix_mcpelauncher().is_some();
         let wine_ok = find_wine_binary().is_some();
+        #[allow(unused_mut)]
         let mut items = vec![
             BedrockDependencyItem {
                 key: "mcpelauncher".to_string(),
@@ -3398,7 +3400,9 @@ pub const XBOX_APP_STORE_ID: &str = "9MV0B5HZVK9Z";
 pub const GAMING_SERVICES_STORE_ID: &str = "9MWPM2CQNLHN";
 pub const MINECRAFT_STORE_ID: &str = "9NBLGGH2JHXJ";
 
+#[cfg(target_os = "windows")]
 const XBOX_APP_PACKAGE: &str = "Microsoft.GamingApp";
+#[cfg(target_os = "windows")]
 const GAMING_SERVICES_PACKAGE: &str = "Microsoft.GamingServices";
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -3413,6 +3417,7 @@ pub struct BedrockRuntimeStatus {
 
 static RUNTIME_CACHE: std::sync::Mutex<Option<(Instant, BedrockRuntimeStatus)>> =
     std::sync::Mutex::new(None);
+#[cfg(target_os = "windows")]
 static GDK_AUTOFIX_ACTIVE: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
@@ -3458,11 +3463,6 @@ fn appx_package_installed(package_name: &str) -> bool {
             .contains("installed"),
         Err(_) => false,
     }
-}
-
-#[cfg(not(target_os = "windows"))]
-fn appx_package_installed(_package_name: &str) -> bool {
-    false
 }
 
 #[cfg(target_os = "windows")]
@@ -3513,11 +3513,6 @@ pub fn find_winget_exe() -> Option<PathBuf> {
 #[cfg(target_os = "windows")]
 fn winget_available() -> bool {
     find_winget_exe().is_some()
-}
-
-#[cfg(not(target_os = "windows"))]
-fn winget_available() -> bool {
-    false
 }
 
 #[cfg(target_os = "windows")]
