@@ -3848,6 +3848,73 @@ fn strip_missing_appx_dependencies(manifest: &Path) -> Vec<String> {
     }
 }
 
+/// Outcome of a successful loose AppX registration.
+#[cfg(target_os = "windows")]
+struct LooseAppxRegistration {
+    /// Package family name Windows now uses for activation.
+    pfn: String,
+    /// Framework dependencies that were missing and got stripped from the manifest.
+    stripped: Vec<String>,
+    /// True when a Store package of the same identity was replaced. Its package
+    /// data (worlds, settings) is kept because the package family name is unchanged.
+    replaced_store_install: bool,
+}
+
+/// Markers printed by the registration script inside [`register_loose_appx`].
+#[cfg(target_os = "windows")]
+#[derive(Debug, Default, PartialEq, Eq)]
+struct LooseAppxRegistrationOutput {
+    pfn: Option<String>,
+    install_location: Option<String>,
+    development: bool,
+    store_install: bool,
+    replaced_store: bool,
+    error: Option<String>,
+}
+
+#[cfg(target_os = "windows")]
+fn parse_loose_appx_registration(stdout: &str) -> LooseAppxRegistrationOutput {
+    let mut parsed = LooseAppxRegistrationOutput::default();
+    for line in stdout.lines().map(str::trim) {
+        if line == "STORE_INSTALL" {
+            parsed.store_install = true;
+        } else if line == "REPLACED_STORE" {
+            parsed.replaced_store = true;
+        } else if line == "DEV=1" {
+            parsed.development = true;
+        } else if let Some(value) = line.strip_prefix("PFN=") {
+            parsed.pfn = Some(value.trim().to_string());
+        } else if let Some(value) = line.strip_prefix("LOC=") {
+            parsed.install_location = Some(value.trim().to_string());
+        } else if let Some(value) = line.strip_prefix("ERROR=") {
+            parsed.error = Some(value.trim().to_string());
+        }
+    }
+    parsed
+}
+
+/// Compares package install locations the way Windows does: case-insensitive,
+/// slash-agnostic and tolerant of the `\\?\` / trailing-separator noise that
+/// `InstallLocation` can carry.
+#[cfg(target_os = "windows")]
+fn same_windows_path(left: &str, right: &str) -> bool {
+    fn normalize(path: &str) -> String {
+        let path = path.trim().trim_start_matches(r"\\?\");
+        path.trim_end_matches(|ch| ch == '\\' || ch == '/')
+            .replace('/', "\\")
+            .to_lowercase()
+    }
+    if left.trim().is_empty() || right.trim().is_empty() {
+        return false;
+    }
+    // A portable game folder can sit behind a junction or symlink, in which case
+    // Windows reports the real target; resolve both spellings when possible.
+    if let (Ok(a), Ok(b)) = (std::fs::canonicalize(left), std::fs::canonicalize(right)) {
+        return normalize(&a.to_string_lossy()) == normalize(&b.to_string_lossy());
+    }
+    normalize(left) == normalize(right)
+}
+
 /// Deploys an unpacked AppX layout as a *development* package and returns its
 /// package family name.
 ///
@@ -3864,7 +3931,7 @@ fn strip_missing_appx_dependencies(manifest: &Path) -> Vec<String> {
 /// fall back to the `minecraft:` protocol and pop up the "浏览 Microsoft Store"
 /// dialog.
 #[cfg(target_os = "windows")]
-fn register_loose_appx(dir: &Path, manifest: &Path) -> Result<(String, Vec<String>), String> {
+fn register_loose_appx(dir: &Path, manifest: &Path) -> Result<LooseAppxRegistration, String> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -3885,6 +3952,7 @@ fn register_loose_appx(dir: &Path, manifest: &Path) -> Result<(String, Vec<Strin
             manifest.display()
         ));
     }
+    let identity_q = identity_name.replace('\'', "''");
 
     if !check_developer_mode() {
         let _ = enable_developer_mode();
@@ -3899,20 +3967,43 @@ fn register_loose_appx(dir: &Path, manifest: &Path) -> Result<(String, Vec<Strin
     }
 
     let manifest_q = ps_single_quoted(manifest);
-    // 1. A packaged (Store) copy of the same identity can never be replaced by a
-    //    loose deployment, so report it instead of silently failing activation.
-    // 2. Any development copy is unregistered first: Windows refuses to register
-    //    over an existing deployment (0x80073CFB), and dropping it is what makes
-    //    switching between downloaded versions work.
+    // A Store package of the same identity can be taken over by a development
+    // registration when deployment is asked to update from any version: Windows
+    // switches the user's registration to the loose core and keeps the package
+    // data (`LocalState`), so worlds and settings stay in place. Without the flag
+    // Windows refuses with 0x80073CFB (same version) or 0x80073D06 (downgrade).
+    //
+    // An existing development registration is updated the same way. Only when
+    // that conflicts is it dropped first — with `-PreserveApplicationData`, so
+    // switching between downloaded versions never deletes the player's worlds.
+    // A Store package is never removed behind the user's back; if Windows rejects
+    // the takeover, the error asks the user to uninstall it explicitly.
     let script = format!(
         "[Console]::OutputEncoding = [Text.Encoding]::UTF8; \
          $ErrorActionPreference = 'SilentlyContinue'; \
-         $p = Get-AppxPackage -Name '{identity_name}' | Select-Object -First 1; \
-         if ($p -and (-not $p.IsDevelopmentMode)) {{ Write-Output 'STORE_INSTALL'; exit 0 }}; \
-         if ($p) {{ Remove-AppxPackage -Package $p.PackageFullName | Out-Null }}; \
-         try {{ Add-AppxPackage -Register '{manifest_q}' -ErrorAction Stop }} catch {{ Write-Output ('ERROR=' + $_.Exception.Message); exit 0 }}; \
-         $p = Get-AppxPackage -Name '{identity_name}' | Select-Object -First 1; \
-         if ($p) {{ Write-Output ('PFN=' + $p.PackageFamilyName) }} else {{ Write-Output 'ERROR=注册后未找到程序包' }}"
+         $existing = Get-AppxPackage -Name '{identity_q}' | Select-Object -First 1; \
+         $store = ($existing -and (-not $existing.IsDevelopmentMode)); \
+         $failure = ''; \
+         try {{ Add-AppxPackage -Register '{manifest_q}' -ForceUpdateFromAnyVersion -ErrorAction Stop }} \
+         catch {{ $failure = ($_.Exception.Message -replace '\\r?\\n', ' ') }}; \
+         if ($failure -and $existing -and $existing.IsDevelopmentMode) {{ \
+           Remove-AppxPackage -Package $existing.PackageFullName -PreserveApplicationData | Out-Null; \
+           $failure = ''; \
+           try {{ Add-AppxPackage -Register '{manifest_q}' -ForceUpdateFromAnyVersion -ErrorAction Stop }} \
+           catch {{ $failure = ($_.Exception.Message -replace '\\r?\\n', ' ') }} \
+         }}; \
+         if ($failure) {{ \
+           Write-Output ('ERROR=' + $failure); \
+           if ($store) {{ Write-Output 'STORE_INSTALL' }}; \
+           exit 0 \
+         }}; \
+         if ($store) {{ Write-Output 'REPLACED_STORE' }}; \
+         $p = Get-AppxPackage -Name '{identity_q}' | Select-Object -First 1; \
+         if ($p) {{ \
+           Write-Output ('PFN=' + $p.PackageFamilyName); \
+           Write-Output ('LOC=' + $p.InstallLocation); \
+           if ($p.IsDevelopmentMode) {{ Write-Output 'DEV=1' }} \
+         }} else {{ Write-Output 'ERROR=注册后未找到程序包' }}"
     );
 
     let output = Command::new("powershell")
@@ -3923,45 +4014,72 @@ fn register_loose_appx(dir: &Path, manifest: &Path) -> Result<(String, Vec<Strin
 
     let stdout = String::from_utf8_lossy(&output.stdout).to_string();
     let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+    let parsed = parse_loose_appx_registration(&stdout);
 
-    let mut pfn: Option<String> = None;
-    let mut store_install = false;
-    let mut detail: Option<String> = None;
-    for line in stdout.lines().map(|line| line.trim()) {
-        if line == "STORE_INSTALL" {
-            store_install = true;
-        } else if let Some(value) = line.strip_prefix("PFN=") {
-            pfn = Some(value.trim().to_string());
-        } else if let Some(value) = line.strip_prefix("ERROR=") {
-            detail = Some(value.trim().to_string());
+    if let Some(pfn) = parsed.pfn.clone().filter(|value| !value.is_empty()) {
+        // Activation follows the registered package, not the folder we just
+        // deployed. Trusting any PFN made a leftover Store registration look
+        // like a successful local deployment, so verify both the location and
+        // the development-mode flag before reporting success.
+        let points_here = parsed
+            .install_location
+            .as_deref()
+            .map(|location| same_windows_path(location, &dir.to_string_lossy()))
+            .unwrap_or(false);
+        if parsed.development && points_here {
+            return Ok(LooseAppxRegistration {
+                pfn,
+                stripped,
+                replaced_store_install: parsed.replaced_store,
+            });
         }
-    }
-
-    if let Some(pfn) = pfn.filter(|value| !value.is_empty()) {
-        return Ok((pfn, stripped));
-    }
-
-    if store_install {
-        return Err(
-            "本机已经通过 Microsoft Store 安装了同一身份的基岩版客户端，Windows 不允许用本地部署版本\
-             覆盖商店版本。请先在「设置 → 应用 → 已安装的应用」中卸载商店版 Minecraft for Windows，\
-             再回到启动器启动。（启动器不会代你安装或打开 Microsoft Store）"
-                .to_string(),
-        );
-    }
-
-    let message = detail.filter(|value| !value.is_empty()).unwrap_or_else(|| {
-        let fallback = if stderr.trim().is_empty() {
-            stdout.trim().to_string()
+        let state = if !parsed.development {
+            "仍是商店版，Windows 未允许开发模式覆盖注册"
         } else {
-            stderr.trim().to_string()
+            "没有指向本次部署的目录"
         };
-        if fallback.is_empty() {
-            "未知错误".to_string()
-        } else {
-            fallback
-        }
-    });
+        let detail = parsed
+            .error
+            .as_deref()
+            .filter(|value| !value.is_empty())
+            .map(|value| format!("：{value}"))
+            .unwrap_or_default();
+        return Err(format!(
+            "本地部署 AppX 核心未生效：注册后的程序包{state}{detail}。\
+             请先在「设置 → 应用 → 已安装的应用」中卸载商店版 Minecraft for Windows 后重试；\
+             卸载会同时删除商店版的存档与设置，请先备份。（启动器不会代你卸载或安装商店应用）"
+        ));
+    }
+
+    if parsed.store_install {
+        let detail = parsed
+            .error
+            .as_deref()
+            .filter(|value| !value.is_empty())
+            .unwrap_or("Windows 拒绝了开发模式覆盖注册");
+        return Err(format!(
+            "本机已通过 Microsoft Store 安装了同一身份的基岩版客户端，启动器已尝试用本地核心\
+             覆盖其注册，但 Windows 拒绝了这次替换（{detail}）。请先在「设置 → 应用 → 已安装的应用」\
+             中卸载商店版 Minecraft for Windows 后重试；卸载会同时删除商店版的存档与设置，请先备份。\
+             （启动器不会代你卸载或安装商店应用）"
+        ));
+    }
+
+    let message = parsed
+        .error
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| {
+            let fallback = if stderr.trim().is_empty() {
+                stdout.trim().to_string()
+            } else {
+                stderr.trim().to_string()
+            };
+            if fallback.is_empty() {
+                "未知错误".to_string()
+            } else {
+                fallback
+            }
+        });
     Err(format!("本地部署 AppX 核心失败: {message}"))
 }
 
@@ -4084,7 +4202,11 @@ fn launch_appx_core(
         clean_exe_run_as_admin(exe);
     }
     let dir = manifest.parent().map(Path::to_path_buf).unwrap_or_default();
-    let (pfn, stripped) = register_loose_appx(&dir, manifest)?;
+    let LooseAppxRegistration {
+        pfn,
+        stripped,
+        replaced_store_install,
+    } = register_loose_appx(&dir, manifest)?;
     // Registration is what gives the package its data folder. Packs and worlds
     // imported before that folder existed are still in the staging area, so move
     // them in now — the sync at the start of the launch runs too early for the
@@ -4098,6 +4220,9 @@ fn launch_appx_core(
     launch_uwp_package(Some(pfn.as_str()), &app_id)?;
     let mut message =
         format!("已从本地核心启动 Minecraft 基岩版 ({label})，未经过 Microsoft Store");
+    if replaced_store_install {
+        message.push_str("；商店版的注册已切换为本地核心，原有存档与设置保留");
+    }
     if !stripped.is_empty() {
         message.push_str(&format!(
             "；已跳过本机未安装的框架依赖: {}",
@@ -6136,6 +6261,10 @@ fn active_process_in_dir(_dir: &Path) -> Option<String> {
 /// installed-package record for that folder. Leaving the record behind while
 /// the folder disappears produces a broken package that blocks the next
 /// deployment of the same version.
+///
+/// `-PreserveApplicationData` is deliberate: the registration shares the
+/// Minecraft package family with the Store client, and its `LocalState` is where
+/// the player's worlds live. Removing the version must not delete them.
 #[cfg(target_os = "windows")]
 fn unregister_local_package_at(dir: &Path) {
     use std::os::windows::process::CommandExt;
@@ -6145,7 +6274,7 @@ fn unregister_local_package_at(dir: &Path) {
     let script = format!(
         "$ErrorActionPreference = 'SilentlyContinue'; \
          $p = Get-AppxPackage | Where-Object {{ $_.IsDevelopmentMode -and $_.InstallLocation -and ($_.InstallLocation -ieq '{target}') }} | Select-Object -First 1; \
-         if ($p) {{ Remove-AppxPackage -Package $p.PackageFullName | Out-Null }}"
+         if ($p) {{ Remove-AppxPackage -Package $p.PackageFullName -PreserveApplicationData | Out-Null }}"
     );
     let _ = Command::new("powershell")
         .args(["-NoProfile", "-NonInteractive", "-Command", &script])
@@ -9243,6 +9372,58 @@ mod tests {
         );
 
         let _ = force_remove_dir_all(&temp_dir);
+    }
+
+    /// The registration script may take over a Store registration, and the
+    /// launcher must know whether it really landed on the loose folder. These
+    /// markers are the only channel back from PowerShell.
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn loose_appx_registration_output_is_parsed() {
+        let replaced = parse_loose_appx_registration(
+            "REPLACED_STORE\nPFN=Microsoft.MinecraftUWP_8wekyb3d8bbwe\nLOC=C:\\Games\\bedrock\\1.21.60\nDEV=1\n",
+        );
+        assert_eq!(
+            replaced.pfn.as_deref(),
+            Some("Microsoft.MinecraftUWP_8wekyb3d8bbwe")
+        );
+        assert_eq!(
+            replaced.install_location.as_deref(),
+            Some(r"C:\Games\bedrock\1.21.60")
+        );
+        assert!(replaced.development);
+        assert!(replaced.replaced_store);
+        assert!(!replaced.store_install);
+        assert!(replaced.error.is_none());
+
+        let blocked = parse_loose_appx_registration(
+            "ERROR=Deployment failed 0x80073CFB\nSTORE_INSTALL\n",
+        );
+        assert!(blocked.store_install);
+        assert!(!blocked.replaced_store);
+        assert!(!blocked.development);
+        assert_eq!(
+            blocked.error.as_deref(),
+            Some("Deployment failed 0x80073CFB")
+        );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_package_paths_compare_case_and_prefix_insensitively() {
+        assert!(same_windows_path(
+            r"\\?\C:\Games\bedrock\1.21.60",
+            r"c:\games\bedrock\1.21.60\"
+        ));
+        assert!(same_windows_path(
+            r"C:\Games\bedrock/1.21.60",
+            r"C:\Games\bedrock\1.21.60"
+        ));
+        assert!(!same_windows_path(
+            r"C:\Games\bedrock\1.21.60",
+            r"C:\Games\bedrock\1.21.61"
+        ));
+        assert!(!same_windows_path("", ""));
     }
 
     #[test]
