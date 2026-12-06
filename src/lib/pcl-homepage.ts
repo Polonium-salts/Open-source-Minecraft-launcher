@@ -29,8 +29,8 @@
  * 资源键）不会让渲染失败：元素被跳过或降级渲染，并通过 `warnings` 反馈，
  * 启动器会把它们显示在主页标题旁。
  */
-import { getEffectivePrimaryColor, accentHue } from "./theme";
-import { toJsdelivrUrl } from "./format";
+import { getEffectivePrimaryColor, accentHue } from "./theme.ts";
+import { toJsdelivrUrl } from "./format.ts";
 
 export interface PclHomepageContext {
   /** 启动器当前的强调色，用于 `{DynamicResource ColorBrush*}`。 */

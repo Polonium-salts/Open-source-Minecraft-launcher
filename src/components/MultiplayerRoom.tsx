@@ -497,7 +497,7 @@ export function MultiplayerRoom({
                   <li>在游戏内按 <kbd className="rounded border border-amber-500/30 bg-amber-500/20 px-1 font-mono text-[9px] text-amber-200">ESC</kbd> 键，点击<strong>【对局域网开放】</strong>开启；</li>
                   <li>
                     {isPureP2p(config)
-                      ? "把分享码发给访客；访客把回执码发回后，在下方「纯 IPv6 P2P」面板登记即可建立直连。"
+                      ? "把分享码发给访客；访客把回执码发回后，在下方「IPv4/IPv6 P2P」面板登记即可建立直连。"
                       : "启动器会自动读取端口并同步，好友输入右侧房间信息即可加入！"}
                   </li>
                 </ol>
@@ -589,7 +589,7 @@ export function MultiplayerRoom({
                   </p>
                   <p className="mt-1 text-[9px] text-muted-foreground/80">
                     {isPureP2p(config)
-                      ? "这是房主的直连入口；你的回执码在下方「纯 IPv6 P2P」面板。"
+                      ? "这是房主的直连入口；你的回执码在下方「IPv4/IPv6 P2P」面板。"
                       : "双方通过这个共享节点建立虚拟局域网。"}
                   </p>
                 </>
@@ -607,7 +607,7 @@ export function MultiplayerRoom({
                   </p>
                   <p className="mt-1 text-[9px] text-muted-foreground/80">
                     {isPureP2p(config)
-                      ? "分享码只包含房主 IPv6 入口；访客加入后把回执码发给你，在下方 P2P 面板登记。"
+                      ? "分享码只包含房主公网入口；访客加入后把回执码发给你，在下方 P2P 面板登记。"
                       : "好友可在加入界面直接粘贴分享码，或输入房间名与密码快速加入。"}
                   </p>
                 </>

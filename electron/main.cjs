@@ -93,14 +93,55 @@ process.on('unhandledRejection', (reason) => {
 // 1. appData 必须保留为操作系统的 Roaming AppData，否则 Chromium 内部沙盒与系统集成会产生路径错乱。
 // 2. sessionData 应默认驻留在 userData 内，单独重定向会导致 Chromium 在 Windows 普通用户（非管理员）
 //    权限下初始化网络沙盒失败并抛出 0x5（拒绝访问），直接导致 GPU/渲染进程崩溃（error_code=18）闪退。
+const webUserDataDir = path.join(launcherDataDir, 'web');
+const cacheResetMarkerPath = path.join(webUserDataDir, '.reset-cache');
+
+function clearChromiumCaches(userDataDir) {
+  const cacheDirs = ['Cache', 'GPUCache', 'DawnCache', 'Code Cache', 'GrShaderCache', 'ShaderCache'];
+  for (const name of cacheDirs) {
+    try {
+      fs.rmSync(path.join(userDataDir, name), { recursive: true, force: true });
+    } catch {}
+  }
+}
+
 try {
-  const webUserDataDir = path.join(launcherDataDir, 'web');
   fs.mkdirSync(webUserDataDir, { recursive: true });
   app.setPath('userData', webUserDataDir);
   app.setPath('crashDumps', path.join(launcherDataDir, 'crashes'));
   app.setPath('logs', path.join(launcherDataDir, 'logs'));
 } catch (err) {
   console.warn('重定向应用数据路径遇到非致命警告:', err);
+}
+
+// 防止多个 Electron 实例并发读写同一个 launcher-data/web 目录，
+// 否则 Chromium 的 Cache / GPUCache / LevelDB 会因 0x5 锁冲突导致窗口无法加载。
+const hasSingleInstanceLock = app.requestSingleInstanceLock();
+if (!hasSingleInstanceLock) {
+  console.warn('[startup] 检测到已有启动器实例正在占用数据目录，已将焦点切换至已有实例并退出当前进程。');
+  app.quit();
+} else {
+  if (process.env.OSML_RESET_WEB_CACHE === '1' || fs.existsSync(cacheResetMarkerPath)) {
+    clearChromiumCaches(webUserDataDir);
+    try {
+      fs.unlinkSync(cacheResetMarkerPath);
+    } catch {}
+  }
+  app.on('second-instance', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
+    }
+  });
+  app.on('child-process-gone', (_event, details) => {
+    if (details?.type === 'GPU') {
+      appendStartupError('GPU 进程异常退出', JSON.stringify(details));
+      try {
+        fs.writeFileSync(cacheResetMarkerPath, `${new Date().toISOString()}\n`);
+      } catch {}
+    }
+  });
 }
 
 const bootStartTime = performance.now();
@@ -883,7 +924,7 @@ function getElectronChromiumProfile() {
 // Groups the taskbar button under the launcher identity instead of Electron's.
 if (process.platform === 'win32') app.setAppUserModelId('com.opensource.minecraft.launcher');
 
-app.whenReady().then(async () => {
+if (hasSingleInstanceLock) app.whenReady().then(async () => {
   // [L2 4.3] 默认会话权限拒绝与 CSP 响应头注入
   hardenSessionPermissions(session.defaultSession);
   if (app.isPackaged) {
@@ -937,7 +978,7 @@ app.whenReady().then(async () => {
     minHeight: 680,
     frame: false,
     icon: appIcon,
-    backgroundColor: '#080b09',
+    backgroundColor: '#1d232a',
     webPreferences: {
       ...SECURE_WEB_PREFERENCES,
       preload: path.join(__dirname, 'preload.cjs'),
@@ -970,6 +1011,12 @@ app.whenReady().then(async () => {
     if (!allowed) event.preventDefault();
   });
 
+  mainWindow.webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL) => {
+    const msg = `页面加载失败 (${errorCode} ${errorDescription}): ${validatedURL}`;
+    console.error(msg);
+    appendStartupError('页面加载失败', msg);
+  });
+
   mainWindow.webContents.on('render-process-gone', (_event, details) => {
     console.error('渲染进程异常退出:', details);
     try {
@@ -978,6 +1025,12 @@ app.whenReady().then(async () => {
         `[${new Date().toISOString()}] 渲染进程异常退出：${JSON.stringify(details)}\n`,
       );
     } catch {}
+  });
+
+  mainWindow.once('ready-to-show', () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (!mainWindow.isVisible()) mainWindow.show();
+    mainWindow.focus();
   });
 
   mainWindow.webContents.once('did-finish-load', () => {
@@ -1122,5 +1175,12 @@ app.whenReady().then(async () => {
 
 app.on('window-all-closed', () => app.quit());
 app.on('before-quit', () => {
-  if (core && core.stdin.writable) core.stdin.end();
+  if (core && core.exitCode === null) {
+    try {
+      if (core.stdin && core.stdin.writable) core.stdin.end();
+    } catch {}
+    try {
+      core.kill();
+    } catch {}
+  }
 });

@@ -46,6 +46,7 @@ import type {
   LaunchRequest,
   LanBridgeInfo,
   LoaderSelection,
+  LocalIpv4Address,
   LocalIpv6Address,
   MinecraftHostStatus,
   LittleSkinAccount,
@@ -1625,6 +1626,17 @@ export async function getLocalIpv6Addresses(): Promise<LocalIpv6Address[]> {
     ];
   }
   return invoke<LocalIpv6Address[]>("get_local_ipv6_addresses");
+}
+
+/** 读取本机 IPv4 地址，供 IPv4/IPv6 混合 P2P 选择直连入口。 */
+export async function getLocalIpv4Addresses(): Promise<LocalIpv4Address[]> {
+  if (!isDesktop) {
+    return [
+      { address: "223.104.15.32", interface: "WLAN", global: true },
+      { address: "192.168.1.8", interface: "WLAN", global: false },
+    ];
+  }
+  return invoke<LocalIpv4Address[]>("get_local_ipv4_addresses");
 }
 
 /** 直接探测房主的 EasyTier 监听端口，不依赖缓存的成员路由。 */

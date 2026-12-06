@@ -27,6 +27,7 @@ import { Input } from "@/components/ui/input";
 import {
   addMultiplayerPeer,
   fetchRoomResources,
+  getLocalIpv4Addresses,
   getLocalIpv6Addresses,
   getMultiplayerInstallState,
   getMultiplayerPeers,
@@ -53,7 +54,7 @@ import {
   createOverlayIpv4,
   createRoomName,
   createRoomPassword,
-  ipv6FromPeer,
+  addressFromPeer,
   isPureP2p,
   isRoomPassword,
   normalizeRoomName,
@@ -79,13 +80,13 @@ import {
   saveMultiplayerHosts,
   supportsIpv6P2p,
   type ActiveRoom,
+  type PublicAddress,
 } from "../lib/multiplayer";
 import type {
   EasyTierPublicServer,
   GameEdition,
   InstalledVersion,
   LauncherSettings,
-  LocalIpv6Address,
   MultiplayerConfig,
   MultiplayerHost,
   MultiplayerInstallState,
@@ -286,8 +287,8 @@ export function MultiplayerView({
   const [testingLatency, setTestingLatency] = useState(false);
   const autoProbedRef = useRef(false);
 
-  // 纯 P2P 创建页的 IPv6 环境检查；选中的地址实际写在 config.hostEntry 里。
-  const [ipv6Addresses, setIpv6Addresses] = useState<LocalIpv6Address[]>([]);
+  // 纯 P2P 创建页的公网地址检查（IPv4 / IPv6）；选中的地址写在 config.hostEntry 里。
+  const [ipv6Addresses, setIpv6Addresses] = useState<PublicAddress[]>([]);
   const [ipv6Loading, setIpv6Loading] = useState(false);
   const [ipv6Error, setIpv6Error] = useState<string | null>(null);
   /** 访客只有与房主建立直连后才开始房间探活，避免等待回执时被误踢。 */
@@ -459,7 +460,7 @@ export function MultiplayerView({
     saveMultiplayerHosts(hosts);
   }, [hosts]);
 
-  // 进入创建页时探测本机公网 IPv6。没有全球单播地址就无法做纯 P2P，
+  // 进入创建页时探测本机公网地址（IPv4 / IPv6）。没有公网地址就无法做纯 P2P，
   // 这里不自动切回公益节点，让用户明确选择。
   useEffect(() => {
     if (page !== "create" || !config.p2pOnly) {
@@ -469,32 +470,35 @@ export function MultiplayerView({
     let alive = true;
     setIpv6Loading(true);
     setIpv6Error(null);
-    getLocalIpv6Addresses()
-      .then((list) => {
+    Promise.all([getLocalIpv6Addresses(), getLocalIpv4Addresses()])
+      .then(([v6, v4]) => {
         if (!alive) return;
-        const global = list.filter((item) => item.global);
+        const globalV6 = v6.filter((item) => item.global)
+          .sort((a, b) => Number(a.temporary) - Number(b.temporary));
+        const globalV4 = v4.filter((item) => item.global);
+        const global: PublicAddress[] = [...globalV6, ...globalV4];
         setIpv6Addresses(global);
         setConfig((current) => {
           if (!current.p2pOnly) return current;
-          const selected = ipv6FromPeer(current.hostEntry);
+          const selected = addressFromPeer(current.hostEntry);
           if (selected && global.some((item) => item.address === selected)) {
-            // 纯 P2P 优先 UDP；旧配置里的 tcp://[IPv6] 在这里统一升级。
+            // 复用已有选择，只按最新端口重新规范化入口。
             const normalized = peerFromAddress(selected, current.listenPort);
             return normalized === current.hostEntry
               ? current
               : { ...current, hostEntry: normalized };
           }
-          const best = global.find((item) => !item.temporary) ?? global[0];
+          const best = global[0];
           return best
             ? { ...current, hostEntry: peerFromAddress(best.address, current.listenPort) }
             : current;
         });
         if (global.length === 0) {
-          setIpv6Error("未检测到公网 IPv6 地址。请确认宽带已启用 IPv6，或切换到公益节点模式。");
+          setIpv6Error("未检测到公网 IPv4 或 IPv6 地址。请确认网络有公网 IP，或切换到公益节点模式。");
         }
       })
       .catch((error) => {
-        if (alive) setIpv6Error(`读取本机 IPv6 失败：${String(error)}`);
+        if (alive) setIpv6Error(`读取本机公网地址失败：${String(error)}`);
       })
       .finally(() => {
         if (alive) setIpv6Loading(false);
@@ -1268,7 +1272,7 @@ export function MultiplayerView({
   const selectConnectionMode = (mode: "p2p" | "relay") => {
     if (mode === "p2p") {
       setConfig((current) => {
-        const address = ipv6FromPeer(current.hostEntry);
+        const address = addressFromPeer(current.hostEntry);
         return {
           ...current,
           relay: false,
@@ -1309,7 +1313,7 @@ export function MultiplayerView({
   const updateListenPort = (raw: string) => {
     const port = Number(raw) || 0;
     setConfig((current) => {
-      const address = ipv6FromPeer(current.hostEntry);
+      const address = addressFromPeer(current.hostEntry);
       return {
         ...current,
         listenPort: port,
@@ -1341,12 +1345,12 @@ export function MultiplayerView({
     }
 
     if (config.p2pOnly) {
-      const address = ipv6FromPeer(config.hostEntry);
+      const address = addressFromPeer(config.hostEntry);
       if (!address || !ipv6Addresses.some((item) => item.global && item.address === address)) {
         onNotify(
           "error",
-          "没有可用的 IPv6 直连地址",
-          "请确认本机已获取公网 IPv6，并在创建页选择一个地址。",
+          "没有可用的公网直连地址",
+          "请确认本机有公网 IPv4 或 IPv6，并在创建页选择一个地址。",
         );
         return;
       }
@@ -1354,11 +1358,12 @@ export function MultiplayerView({
         onNotify("error", "监听端口无效", "EasyTier 监听端口需要在 1–65535 之间。");
         return;
       }
-      if (status?.version && !supportsIpv6P2p(status.version)) {
+      // 只有 IPv6 打洞要求 2.3.0+；IPv4 入口没有这个限制。
+      if (status?.version && address.includes(":") && !supportsIpv6P2p(status.version)) {
         onNotify(
           "error",
           "EasyTier 版本过低",
-          "IPv6 P2P 打洞需要 EasyTier 2.3.0 或更高版本，请重新下载内核。",
+          "IPv6 打洞需要 EasyTier 2.3.0 或更高版本，请重新下载内核，或改用 IPv4 地址。",
         );
         return;
       }
@@ -1676,12 +1681,12 @@ export function MultiplayerView({
     config.hostPort < 65536;
   const passwordValid = isRoomPassword(config.networkSecret);
   const hosted = Boolean(roomVersion) && installedVersions.some((entry) => entry.id === roomVersion);
-  const selectedIpv6 = ipv6FromPeer(config.hostEntry);
+  const selectedPublicAddress = addressFromPeer(config.hostEntry);
   const listenPortValid =
     Number.isInteger(config.listenPort) &&
     config.listenPort > 0 &&
     config.listenPort < 65536;
-  const hasGlobalIpv6 = ipv6Addresses.some((item) => item.global);
+  const hasGlobalAddress = ipv6Addresses.some((item) => item.global);
 
   const createBlockers: string[] = [];
   if (!installed) createBlockers.push("先下载 EasyTier 内核");
@@ -1690,12 +1695,13 @@ export function MultiplayerView({
   if (!passwordValid) createBlockers.push(`房间密码需要 ${ROOM_PASSWORD_MIN}–32 位`);
   if (!config.networkName?.trim()) createBlockers.push("请输入房间名称");
   if (config.p2pOnly) {
-    if (ipv6Loading) createBlockers.push("正在检测本机 IPv6…");
-    else if (!hasGlobalIpv6) createBlockers.push("本机没有公网 IPv6，无法创建纯 P2P 房间");
-    if (!selectedIpv6) createBlockers.push("请选择一个 IPv6 直连地址");
+    if (ipv6Loading) createBlockers.push("正在检测本机公网地址…");
+    else if (!hasGlobalAddress) createBlockers.push("本机没有公网 IPv4 或 IPv6，无法创建纯 P2P 房间");
+    if (!selectedPublicAddress) createBlockers.push("请选择一个公网直连地址");
     if (!listenPortValid) createBlockers.push("EasyTier 监听端口需要是 1–65535");
-    if (status?.version && !supportsIpv6P2p(status.version)) {
-      createBlockers.push("EasyTier 需要 2.3.0 以上才支持 IPv6 打洞");
+    // 只有 IPv6 打洞需要 2.3.0+；IPv4 入口对版本没有额外要求。
+    if (status?.version && selectedPublicAddress?.includes(":") && !supportsIpv6P2p(status.version)) {
+      createBlockers.push("IPv6 打洞需要 EasyTier 2.3.0 以上");
     }
   }
 
@@ -1807,14 +1813,14 @@ export function MultiplayerView({
             <StepHeader
               step="0"
               title="连接方式"
-              detail={config.p2pOnly ? "只允许 IPv6 直连" : "共享节点协助与中继"}
+              detail={config.p2pOnly ? "只允许公网 IP 直连" : "共享节点协助与中继"}
             />
             <div className="mt-3 grid gap-2 sm:grid-cols-2">
               <ModeCard
                 active={config.p2pOnly}
                 icon={Globe}
-                title="纯 IPv6 P2P"
-                desc="双方公网 IPv6 + 回执码交换，强制无中继。"
+                title="IPv4/IPv6 P2P"
+                desc="双方公网 IPv4 或 IPv6 + 回执码交换，强制无中继。"
                 tag="无中继"
                 onClick={() => selectConnectionMode("p2p")}
               />
@@ -1822,7 +1828,7 @@ export function MultiplayerView({
                 active={!config.p2pOnly}
                 icon={Server}
                 title="公益节点模式"
-                desc="没有公网 IPv6 也能用，允许共享节点转发。"
+                desc="没有公网 IP 也能用，允许共享节点转发。"
                 tag="有中继"
                 onClick={() => selectConnectionMode("relay")}
               />
@@ -1986,13 +1992,13 @@ export function MultiplayerView({
             <section className="rounded-xl border border-border/70 bg-card/55 p-4">
               <StepHeader
                 step="3"
-                title="本机 IPv6 直连入口"
-                detail="分享码只包含这个地址"
+                title="本机公网直连入口"
+                detail="分享码只包含这个地址（IPv4 或 IPv6）"
               />
               {ipv6Loading ? (
                 <div className="mt-3 flex items-center gap-2 text-[11px] text-muted-foreground">
                   <LoaderCircle className="size-3.5 animate-spin" />
-                  正在读取本机 IPv6 地址…
+                  正在读取本机公网地址…
                 </div>
               ) : ipv6Error ? (
                 <p className="mt-3 rounded-lg border border-gold/30 bg-gold/[0.06] px-3 py-2 text-[10.5px] leading-4 text-gold">
@@ -2001,7 +2007,7 @@ export function MultiplayerView({
               ) : (
                 <div className="mt-3 space-y-1.5">
                   {ipv6Addresses.map((item) => {
-                    const selected = selectedIpv6 === item.address;
+                    const selected = selectedPublicAddress === item.address;
                     return (
                       <button
                         key={`${item.interface}-${item.address}`}
@@ -2034,12 +2040,12 @@ export function MultiplayerView({
                           variant="outline"
                           className={cn(
                             "h-4 shrink-0 px-1 text-[8.5px] font-normal",
-                            item.temporary
+                            "temporary" in item && item.temporary
                               ? "border-gold/30 text-gold/80"
                               : "border-primary/25 text-primary/80",
                           )}
                         >
-                          {item.temporary ? "临时" : "稳定"}
+                          {"temporary" in item && item.temporary ? "临时" : "稳定"}
                         </Badge>
                       </button>
                     );
@@ -2069,16 +2075,22 @@ export function MultiplayerView({
                     <span
                       className={cn(
                         "font-mono text-[9.5px]",
-                        supportsIpv6P2p(status.version) ? "text-primary" : "text-destructive",
+                        !selectedPublicAddress?.includes(":") || supportsIpv6P2p(status.version)
+                          ? "text-primary"
+                          : "text-destructive",
                       )}
                     >
                       EasyTier {status.version}
-                      {supportsIpv6P2p(status.version) ? " 支持 IPv6 P2P" : " 版本过低"}
+                      {selectedPublicAddress?.includes(":")
+                        ? supportsIpv6P2p(status.version)
+                          ? " 支持 IPv6 P2P"
+                          : " IPv6 需 2.3.0+"
+                        : " 支持 IPv4 直连"}
                     </span>
                   ) : null}
                 </div>
                 <code className="mt-1 block truncate font-mono text-[10.5px] text-foreground">
-                  {config.hostEntry || "未选择 IPv6 地址"}
+                  {config.hostEntry || "未选择公网地址"}
                 </code>
               </div>
             </section>
@@ -2626,7 +2638,7 @@ export function MultiplayerView({
                       )}
                     >
                       {joinPreview.mode === "p2p"
-                        ? "纯 IPv6 P2P：不经过公益中继。加入后把本机回执码发给房主，房主登记后才会建立直连。"
+                        ? "IPv4/IPv6 P2P：不经过公益中继。加入后把本机回执码发给房主，房主登记后才会建立直连。"
                         : `公益节点：本机 ${effectiveServer}；同时尝试房主节点 ${joinPreview.publicServer ?? DEFAULT_PUBLIC_SERVER} 与公共交汇节点。`}
                     </p>
                   </div>

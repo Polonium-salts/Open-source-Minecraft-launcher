@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use sha1::{Digest, Sha1};
 use tokio::fs;
+use tokio::io::AsyncReadExt;
 
 use super::error::DownloadError;
 
@@ -60,11 +61,32 @@ impl FileChecker {
     }
 }
 
+/// 流式分块读取的大小。老的实现是 `fs::read` 把整个文件读进内存再一次性
+/// 哈希：一个 600 MB 的整合包客户端会先占 600 MB 堆、再从头算一遍，
+/// 既慢又容易在低内存机器上被换页拖死。
+const HASH_CHUNK_BYTES: usize = 1 << 20;
+
+/// 计算文件的 SHA-1（十六进制小写）。
+///
+/// 与 `fs::read` + `Sha1::digest` 结果完全一致，但内存占用恒定为一个
+/// 1 MiB 缓冲块。
 pub async fn sha1_file(path: &Path) -> Result<String, String> {
-    let data = fs::read(path)
+    let mut file = fs::File::open(path)
         .await
         .map_err(|e| format!("无法读取 {}: {e}", path.display()))?;
-    Ok(format!("{:x}", Sha1::digest(data)))
+    let mut hasher = Sha1::new();
+    let mut buf = vec![0u8; HASH_CHUNK_BYTES];
+    loop {
+        let read = file
+            .read(&mut buf)
+            .await
+            .map_err(|e| format!("无法读取 {}: {e}", path.display()))?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buf[..read]);
+    }
+    Ok(format!("{:x}", hasher.finalize()))
 }
 
 /// Cheap completeness check used before downloading thousands of assets.
@@ -113,12 +135,12 @@ pub(super) async fn verify_and_commit(
     if fs::try_exists(dest).await.unwrap_or(false) {
         let _ = fs::remove_file(dest).await;
     }
-    fs::rename(part, dest).await.map_err(|source| {
-        DownloadError::CommitRename {
+    fs::rename(part, dest)
+        .await
+        .map_err(|source| DownloadError::CommitRename {
             path: dest.display().to_string(),
             source,
-        }
-    })?;
+        })?;
     Ok(())
 }
 
@@ -146,5 +168,32 @@ mod tests {
     fn part_path_sits_beside_the_destination() {
         let part = part_path(Path::new("mods/sodium.jar"));
         assert_eq!(part, Path::new("mods/sodium.jar.part"));
+    }
+
+    /// 流式哈希必须和原来的 `fs::read` + `Sha1::digest` 逐字节一致。
+    /// 特别覆盖超过 1 MiB 缓冲块的文件（会跨多个块），以及空文件与
+    /// 恰好等于块边界的长度。
+    #[tokio::test]
+    async fn streaming_sha1_matches_whole_file_digest_for_all_chunk_boundaries() {
+        let dir = std::env::temp_dir().join(format!("sha1-stream-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for len in [
+            0usize,
+            1,
+            1024,
+            HASH_CHUNK_BYTES - 1,
+            HASH_CHUNK_BYTES,
+            HASH_CHUNK_BYTES + 1,
+            HASH_CHUNK_BYTES * 3 + 17,
+        ] {
+            let data: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
+            let path = dir.join(format!("blob-{len}.bin"));
+            std::fs::write(&path, &data).unwrap();
+            let expected = format!("{:x}", Sha1::digest(&data));
+            let actual = sha1_file(&path).await.unwrap();
+            assert_eq!(actual, expected, "len={len}");
+            std::fs::remove_file(&path).unwrap();
+        }
+        std::fs::remove_dir(&dir).ok();
     }
 }

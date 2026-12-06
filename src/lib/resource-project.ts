@@ -10,7 +10,7 @@
  *
  * This is a pure view model: `ContentHit` and every IPC shape stay untouched.
  */
-import type { ContentHit } from "./types";
+import type { ContentHit } from "./types.ts";
 
 export interface ResourceProject {
   /** PCL2 `RawName`: original English name. */

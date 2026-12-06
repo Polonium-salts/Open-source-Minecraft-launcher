@@ -1,0 +1,10 @@
+---
+import BaseLayout from "../layouts/BaseLayout.astro";
+import { LauncherRoot } from "../components/LauncherRoot";
+---
+
+<BaseLayout title="Open-source-Minecraft-launcher">
+  <div id="root">
+    <LauncherRoot client:only="react" />
+  </div>
+</BaseLayout>

@@ -1049,6 +1049,14 @@ export interface LocalIpv6Address {
   temporary: boolean;
 }
 
+/** 本机 IPv4 地址，用于 IPv4/IPv6 混合 P2P（无公网 IPv6 时的直连入口）。 */
+export interface LocalIpv4Address {
+  address: string;
+  interface: string;
+  /** 公网单播地址；私网 / 回环 / CGNAT 为 false。 */
+  global: boolean;
+}
+
 /** Result of a Minecraft server-list ping over the virtual network. */
 export interface MinecraftHostStatus {
   ok: boolean;

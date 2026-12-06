@@ -9,8 +9,6 @@ import {
 import { Toaster as Sonner, type ToasterProps } from "sonner";
 
 const Toaster = ({ theme, ...props }: ToasterProps) => {
-  // Toast surfaces use `--popover` / `--popover-foreground`; a hardcoded dark
-  // theme made sonner paint light-colored ink on the light theme's white card.
   const resolvedTheme =
     theme ??
     (typeof document !== "undefined" &&
@@ -21,6 +19,18 @@ const Toaster = ({ theme, ...props }: ToasterProps) => {
     <Sonner
       theme={resolvedTheme}
       className="toaster group"
+      toastOptions={{
+        classNames: {
+          toast:
+            "alert border border-base-300 bg-base-200 text-base-content shadow-lg rounded-box text-sm",
+          title: "font-medium",
+          description: "text-xs opacity-80",
+          success: "alert-success alert-soft",
+          error: "alert-error alert-soft",
+          warning: "alert-warning alert-soft",
+          info: "alert-info alert-soft",
+        },
+      }}
       icons={{
         success: <CircleCheckIcon className="size-4" />,
         info: <InfoIcon className="size-4" />,
@@ -30,10 +40,10 @@ const Toaster = ({ theme, ...props }: ToasterProps) => {
       }}
       style={
         {
-          "--normal-bg": "var(--popover)",
-          "--normal-text": "var(--popover-foreground)",
-          "--normal-border": "var(--border)",
-          "--border-radius": "var(--radius)",
+          "--normal-bg": "var(--color-base-200)",
+          "--normal-text": "var(--color-base-content)",
+          "--normal-border": "var(--border-color)",
+          "--border-radius": "var(--radius-box, 0.5rem)",
         } as CSSProperties
       }
       {...props}

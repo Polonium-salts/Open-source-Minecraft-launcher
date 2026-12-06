@@ -137,9 +137,11 @@ const CORE_PROJECTS: CreditEntry[] = [
   { name: "Electron", role: "桌面运行时", license: "MIT", url: "https://github.com/electron/electron" },
   { name: "Rust", role: "后端语言", license: "MIT / Apache-2.0", url: "https://www.rust-lang.org", icon: "/icons/credits/rust.svg" },
   { name: "React", role: "界面框架", license: "MIT", url: "https://github.com/facebook/react", icon: "/icons/credits/react.svg" },
+  { name: "Astro", role: "应用构建框架", license: "MIT", url: "https://github.com/withastro/astro" },
   { name: "Vite", role: "构建工具", license: "MIT", url: "https://github.com/vitejs/vite", icon: "/icons/credits/vite.svg" },
   { name: "Tailwind CSS", role: "样式引擎", license: "MIT", url: "https://github.com/tailwindlabs/tailwindcss", icon: "/icons/credits/tailwindcss.svg" },
-  { name: "Radix UI", role: "界面组件原语", license: "MIT", url: "https://github.com/radix-ui/primitives" },
+  { name: "Cordis", role: "插件化微内核框架", license: "MIT", url: "https://github.com/cordiverse/cordis" },
+  { name: "DaisyUI", role: "界面组件库", license: "MIT", url: "https://github.com/saadeghi/daisyui" },
   { name: "Lucide", role: "图标库", license: "ISC", url: "https://github.com/lucide-icons/lucide" },
   { name: "Sonner", role: "通知提示", license: "MIT", url: "https://github.com/emilkowalski/sonner" },
   { name: "Geist / Silkscreen", role: "界面字体", license: "SIL OFL 1.1", url: "https://github.com/vercel/geist-font" },
@@ -1004,33 +1006,21 @@ export function SettingsView({
         className="space-y-4"
       >
         <div className="overflow-x-auto pb-1">
-          <TabsList className="h-10 w-full justify-start gap-1 rounded-lg border border-border/70 bg-card/60 p-1">
-            <TabsTrigger
-              value="launch"
-              className="gap-2 px-3.5 py-1.5 text-[12px] text-muted-foreground transition-all hover:text-foreground data-[state=active]:border data-[state=active]:border-primary/50 data-[state=active]:bg-primary/10 data-[state=active]:text-primary data-[state=active]:font-semibold data-[state=active]:shadow-xs"
-            >
-              <Gauge className="size-3.5 transition-colors" />
+          <TabsList className="w-full justify-start">
+            <TabsTrigger value="launch" className="gap-2 px-4 text-[12px]">
+              <Gauge className="size-3.5" />
               {t("游戏与启动")}
             </TabsTrigger>
-            <TabsTrigger
-              value="download"
-              className="gap-2 px-3.5 py-1.5 text-[12px] text-muted-foreground transition-all hover:text-foreground data-[state=active]:border data-[state=active]:border-primary/50 data-[state=active]:bg-primary/10 data-[state=active]:text-primary data-[state=active]:font-semibold data-[state=active]:shadow-xs"
-            >
-              <Cpu className="size-3.5 transition-colors" />
+            <TabsTrigger value="download" className="gap-2 px-4 text-[12px]">
+              <Cpu className="size-3.5" />
               {t("下载与网络")}
             </TabsTrigger>
-            <TabsTrigger
-              value="personalization"
-              className="gap-2 px-3.5 py-1.5 text-[12px] text-muted-foreground transition-all hover:text-foreground data-[state=active]:border data-[state=active]:border-primary/50 data-[state=active]:bg-primary/10 data-[state=active]:text-primary data-[state=active]:font-semibold data-[state=active]:shadow-xs"
-            >
-              <Sparkles className="size-3.5 transition-colors" />
+            <TabsTrigger value="personalization" className="gap-2 px-4 text-[12px]">
+              <Sparkles className="size-3.5" />
               {t("个性化")}
             </TabsTrigger>
-            <TabsTrigger
-              value="about"
-              className="gap-2 px-3.5 py-1.5 text-[12px] text-muted-foreground transition-all hover:text-foreground data-[state=active]:border data-[state=active]:border-primary/50 data-[state=active]:bg-primary/10 data-[state=active]:text-primary data-[state=active]:font-semibold data-[state=active]:shadow-xs"
-            >
-              <Info className="size-3.5 transition-colors" />
+            <TabsTrigger value="about" className="gap-2 px-4 text-[12px]">
+              <Info className="size-3.5" />
               {t("关于启动器")}
             </TabsTrigger>
           </TabsList>

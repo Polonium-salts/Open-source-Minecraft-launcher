@@ -1,5 +1,8 @@
 @import "tailwindcss";
 @import "tw-animate-css";
+@plugin "daisyui" {
+  themes: light, dark --prefersdark;
+}
 
 @font-face {
   font-family: "Geist Variable";
@@ -37,80 +40,84 @@
 
 @custom-variant dark (&:is(.dark *));
 
-:root {
+:root,
+.dark,
+[data-theme="dark"] {
   color-scheme: dark;
-  accent-color: var(--primary);
-  --primary: #9bdd6b;
-  --primary-rgb: 155, 221, 107;
-  --primary-foreground: #0b1408;
-  --primary-fg-rgb: 11, 20, 8;
-  --background-solid: #080b09;
-  --background-rgb: 8, 11, 9;
-  --foreground: #e9efe6;
-  --foreground-rgb: 233, 239, 230;
-  --card-solid: #101511;
-  --card-rgb: 16, 21, 17;
-  --card-foreground: #e9efe6;
-  --popover-solid: #141a15;
-  --popover-rgb: 20, 26, 21;
-  --popover-foreground: #e9efe6;
-  --secondary-solid: #1b231d;
-  --secondary-rgb: 27, 35, 29;
-  --secondary-foreground: #dce6da;
-  --secondary-fg-rgb: 220, 230, 218;
-  --muted-solid: #171e19;
-  --muted-rgb: 23, 30, 25;
-  --muted-foreground: #93a395;
-  --muted-fg-rgb: 147, 163, 149;
-  --accent-solid: #1f2a21;
-  --accent-rgb: 31, 42, 33;
-  --accent-foreground: #f0f5ec;
-  --accent-fg-rgb: 240, 245, 236;
-  --destructive: #e07363;
-  --destructive-rgb: 224, 115, 99;
-  --destructive-foreground: #1b0906;
-  --destructive-fg-rgb: 27, 9, 6;
-  --success: #34d399;
-  --success-rgb: 52, 211, 153;
-  --grass-bright-rgb: 184, 236, 146;
-  /* Semantic accent inks. Dark mode keeps the bright accents; light mode
-     swaps to deeper shades so small labels stay >= 4.5:1 (WCAG AA). */
-  --gold: #e3c269;
-  --gold-rgb: 227, 194, 105;
-  --diamond: #6de0d0;
-  --diamond-rgb: 109, 224, 208;
-  --ember: #e59b68;
-  --ember-rgb: 229, 155, 104;
-  --grass-bright: #b8ec92;
-  --grass-deep: #4f802d;
+  accent-color: var(--color-primary);
+  --primary: var(--color-primary);
+  --primary-rgb: 96, 93, 255;
+  --primary-foreground: var(--color-primary-content);
+  --primary-fg-rgb: 237, 241, 254;
+  --background-solid: var(--color-base-100);
+  --background-rgb: 29, 35, 42;
+  --foreground: var(--color-base-content);
+  --foreground-rgb: 236, 249, 255;
+  --card-solid: var(--color-base-200);
+  --card-rgb: 25, 30, 36;
+  --card-foreground: var(--color-base-content);
+  --popover-solid: var(--color-base-200);
+  --popover-rgb: 25, 30, 36;
+  --popover-foreground: var(--color-base-content);
+  --secondary-solid: var(--color-base-300);
+  --secondary-rgb: 21, 25, 30;
+  --secondary-foreground: var(--color-base-content);
+  --secondary-fg-rgb: 224, 236, 246;
+  --muted-solid: var(--color-base-300);
+  --muted-rgb: 21, 25, 30;
+  --muted-foreground: #a6adbb;
+  --muted-fg-rgb: 166, 173, 187;
+  --accent-solid: #28303b;
+  --accent-rgb: 40, 48, 59;
+  --accent-foreground: var(--color-base-content);
+  --accent-fg-rgb: 236, 249, 255;
+  --destructive: var(--color-error);
+  --destructive-rgb: 255, 99, 125;
+  --destructive-foreground: var(--color-error-content);
+  --destructive-fg-rgb: 77, 2, 24;
+  --success: var(--color-success);
+  --success-rgb: 0, 211, 144;
+  --grass-bright-rgb: 129, 140, 248;
+  /* Semantic accent inks mapped to DaisyUI default dark palette */
+  --gold: var(--color-warning);
+  --gold-rgb: 252, 183, 0;
+  --diamond: var(--color-info);
+  --diamond-rgb: 0, 186, 254;
+  --ember: #fb923c;
+  --ember-rgb: 251, 146, 60;
+  --grass-bright: #818cf8;
+  --grass-deep: #4338ca;
   /* Terminal panes stay dark in both themes; their ink is fixed below. */
-  --console-surface: rgba(12, 18, 13, 0.7);
-  --border: #26312a;
-  --border-rgb: 38, 49, 42;
-  --input: #2a352d;
-  --input-rgb: 42, 53, 45;
-  --ring: #9bdd6b;
-  --ring-rgb: 155, 221, 107;
-  --chart-1: #9bdd6b;
-  --chart-2: #6de0d0;
-  --chart-3: #e3c269;
-  --chart-4: #e59b68;
-  --chart-5: #9d8be0;
-  --radius: 0.75rem;
-  --sidebar-solid: #0c100d;
-  --sidebar-rgb: 12, 16, 13;
-  --sidebar-foreground: #e9efe6;
-  --sidebar-primary: #9bdd6b;
-  --sidebar-primary-foreground: #0b1408;
-  --sidebar-accent-solid: #182019;
-  --sidebar-accent-rgb: 24, 32, 25;
-  --sidebar-accent-foreground: #f0f5ec;
-  --sidebar-border: #232d26;
-  --sidebar-ring: #9bdd6b;
+  --console-surface: rgba(21, 25, 30, 0.85);
+  --border-color: #2f3844;
+  --border-rgb: 47, 56, 68;
+  --input: #343e4b;
+  --input-rgb: 52, 62, 75;
+  --ring: var(--color-primary);
+  --ring-rgb: 96, 93, 255;
+  --chart-1: var(--color-primary);
+  --chart-2: var(--color-info);
+  --chart-3: var(--color-warning);
+  --chart-4: var(--color-secondary);
+  --chart-5: var(--color-accent);
+  /* 圆角基准（0.5rem = 8px）。全站半径分成两套互不派生的体系：
+     ① 本文件的 Tailwind 工具类，由下面 @theme 的 --radius-sm…2xl 用 calc 派生；
+     ② daisyUI 组件的 --radius-field / --radius-selector / --radius-box。
+     所以「整体 +10%」必须同时动三处，只改这一条的话按钮和卡片一动不动。 */
+  --radius: 0.55rem;
+  --sidebar-solid: var(--color-base-200);
+  --sidebar-rgb: 25, 30, 36;
+  --sidebar-foreground: var(--color-base-content);
+  --sidebar-primary: var(--color-primary);
+  --sidebar-primary-foreground: var(--color-primary-content);
+  --sidebar-accent-solid: #28303b;
+  --sidebar-accent-rgb: 40, 48, 59;
+  --sidebar-accent-foreground: var(--color-base-content);
+  --sidebar-border: #2c3540;
+  --sidebar-ring: var(--color-primary);
 
-  /* Surfaces: 彻底摒弃 color-mix，使用百分之百兼容旧内核的标准 CSS 属性 */
   --surface-alpha: 1;
-  --media-solid: #0c120d;
+  --media-solid: #15191e;
   --background: var(--background-solid);
   --card: var(--card-solid);
   --popover: var(--popover-solid);
@@ -121,132 +128,67 @@
   --sidebar-accent: var(--sidebar-accent-solid);
 }
 
-.dark {
-  --background-solid: #080b09;
-  --background-rgb: 8, 11, 9;
-  --foreground: #e9efe6;
-  --foreground-rgb: 233, 239, 230;
-  --card-solid: #101511;
-  --card-rgb: 16, 21, 17;
-  --card-foreground: #e9efe6;
-  --popover-solid: #141a15;
-  --popover-rgb: 20, 26, 21;
-  --popover-foreground: #e9efe6;
-  --primary: #9bdd6b;
-  --primary-rgb: 155, 221, 107;
-  --primary-foreground: #0b1408;
-  --primary-fg-rgb: 11, 20, 8;
-  --secondary-solid: #1b231d;
-  --secondary-rgb: 27, 35, 29;
-  --secondary-foreground: #dce6da;
-  --secondary-fg-rgb: 220, 230, 218;
-  --muted-solid: #171e19;
-  --muted-rgb: 23, 30, 25;
-  --muted-foreground: #93a395;
-  --muted-fg-rgb: 147, 163, 149;
-  --accent-solid: #1f2a21;
-  --accent-rgb: 31, 42, 33;
-  --accent-foreground: #f0f5ec;
-  --accent-fg-rgb: 240, 245, 236;
-  --destructive: #e07363;
-  --destructive-rgb: 224, 115, 99;
-  --destructive-foreground: #1b0906;
-  --destructive-fg-rgb: 27, 9, 6;
-  --success: #34d399;
-  --success-rgb: 52, 211, 153;
-  --grass-bright-rgb: 184, 236, 146;
-  /* Semantic accent inks. Dark mode keeps the bright accents; light mode
-     swaps to deeper shades so small labels stay >= 4.5:1 (WCAG AA). */
-  --gold: #e3c269;
-  --gold-rgb: 227, 194, 105;
-  --diamond: #6de0d0;
-  --diamond-rgb: 109, 224, 208;
-  --ember: #e59b68;
-  --ember-rgb: 229, 155, 104;
-  --grass-bright: #b8ec92;
-  --grass-deep: #4f802d;
-  /* Terminal panes stay dark in both themes; their ink is fixed below. */
-  --console-surface: rgba(12, 18, 13, 0.7);
-  --border: #26312a;
-  --border-rgb: 38, 49, 42;
-  --input: #2a352d;
-  --input-rgb: 42, 53, 45;
-  --ring: #9bdd6b;
-  --ring-rgb: 155, 221, 107;
-  --sidebar-solid: #0c100d;
-  --sidebar-rgb: 12, 16, 13;
-  --sidebar-foreground: #e9efe6;
-  --sidebar-primary: #9bdd6b;
-  --sidebar-primary-foreground: #0b1408;
-  --sidebar-accent-solid: #182019;
-  --sidebar-accent-rgb: 24, 32, 25;
-  --sidebar-accent-foreground: #f0f5ec;
-  --sidebar-border: #232d26;
-  --sidebar-ring: #9bdd6b;
-}
-
-.light {
+.light,
+[data-theme="light"] {
   color-scheme: light;
-  --primary: #377f0a;
-  --primary-rgb: 55, 127, 10;
-  --primary-foreground: #ffffff;
-  --primary-fg-rgb: 255, 255, 255;
-  --background-solid: #f6f8f5;
-  --background-rgb: 246, 248, 245;
-  --foreground: #151e16;
-  --foreground-rgb: 21, 30, 22;
-  --card-solid: #ffffff;
-  --card-rgb: 255, 255, 255;
-  --card-foreground: #151e16;
-  --popover-solid: #ffffff;
+  accent-color: var(--color-primary);
+  --primary: var(--color-primary);
+  --primary-rgb: 66, 42, 213;
+  --primary-foreground: var(--color-primary-content);
+  --primary-fg-rgb: 224, 231, 255;
+  --background-solid: var(--color-base-100);
+  --background-rgb: 255, 255, 255;
+  --foreground: var(--color-base-content);
+  --foreground-rgb: 24, 24, 27;
+  --card-solid: var(--color-base-200);
+  --card-rgb: 248, 248, 248;
+  --card-foreground: var(--color-base-content);
+  --popover-solid: var(--color-base-100);
   --popover-rgb: 255, 255, 255;
-  --popover-foreground: #151e16;
-  --secondary-solid: #eef3ed;
-  --secondary-rgb: 238, 243, 237;
-  --secondary-foreground: #1f2a21;
-  --secondary-fg-rgb: 31, 42, 33;
-  --muted-solid: #eaf0e8;
-  --muted-rgb: 234, 240, 232;
-  --muted-foreground: #4a5c4e;
-  --muted-fg-rgb: 74, 92, 78;
-  --accent-solid: #dfebe0;
-  --accent-rgb: 223, 235, 224;
-  --accent-foreground: #151e16;
-  --accent-fg-rgb: 21, 30, 22;
-  /* #a3372a on white = 6.69:1 (WCAG AA); #e05243 was only ~3.5:1. */
-  --destructive: #a3372a;
-  --destructive-rgb: 163, 55, 42;
+  --popover-foreground: var(--color-base-content);
+  --secondary-solid: var(--color-base-300);
+  --secondary-rgb: 238, 238, 238;
+  --secondary-foreground: var(--color-base-content);
+  --secondary-fg-rgb: 24, 24, 27;
+  --muted-solid: var(--color-base-300);
+  --muted-rgb: 238, 238, 238;
+  --muted-foreground: #52525b;
+  --muted-fg-rgb: 82, 82, 91;
+  --accent-solid: #e4e4e7;
+  --accent-rgb: 228, 228, 231;
+  --accent-foreground: var(--color-base-content);
+  --accent-fg-rgb: 24, 24, 27;
+  --destructive: #be123c;
+  --destructive-rgb: 190, 18, 60;
   --destructive-foreground: #ffffff;
   --destructive-fg-rgb: 255, 255, 255;
-  /* #059669 was only 3.77:1 on white; #065f46 is 7.68:1 (6.89:1 on the
-     tinted bg-success/10 badge). */
-  --success: #065f46;
-  --success-rgb: 6, 95, 70;
-  --grass-bright-rgb: 63, 111, 34;
-  /* Light-mode accent inks, all >= 5.3:1 on #f6f8f5 / #ffffff. */
-  --gold: #7a580f;
-  --gold-rgb: 122, 88, 15;
-  --diamond: #0f6f68;
-  --diamond-rgb: 15, 111, 104;
-  --ember: #9a4a1c;
-  --ember-rgb: 154, 74, 28;
-  --grass-bright: #3f6f22;
-  --grass-deep: #274a16;
-  /* The console is a terminal: it keeps its dark pane and fixed light ink. */
-  --console-surface: rgba(12, 18, 13, 0.7);
-  --border: #c8d7c7;
-  --border-rgb: 200, 215, 199;
-  --input: #c8d7c7;
-  --input-rgb: 200, 215, 199;
-  --sidebar-solid: #eff4ed;
-  --sidebar-rgb: 239, 244, 237;
-  --sidebar-foreground: #151e16;
-  --sidebar-accent-solid: #dbe8db;
-  --sidebar-accent-rgb: 219, 232, 219;
-  --sidebar-accent-foreground: #151e16;
-  --sidebar-border: #c8d7c7;
-  --ring: #377f0a;
-  --ring-rgb: 55, 127, 10;
+  --success: #047857;
+  --success-rgb: 4, 120, 87;
+  --grass-bright-rgb: 66, 42, 213;
+  --gold: #a16207;
+  --gold-rgb: 161, 98, 7;
+  --diamond: #0369a1;
+  --diamond-rgb: 3, 105, 161;
+  --ember: #c2410c;
+  --ember-rgb: 194, 65, 12;
+  --grass-bright: #4338ca;
+  --grass-deep: #312e81;
+  --console-surface: rgba(21, 25, 30, 0.85);
+  --border-color: #d4d4d8;
+  --border-rgb: 212, 212, 216;
+  --input: #d4d4d8;
+  --input-rgb: 212, 212, 216;
+  --sidebar-solid: var(--color-base-200);
+  --sidebar-rgb: 248, 248, 248;
+  --sidebar-foreground: var(--color-base-content);
+  --sidebar-primary: var(--color-primary);
+  --sidebar-primary-foreground: var(--color-primary-content);
+  --sidebar-accent-solid: #e4e4e7;
+  --sidebar-accent-rgb: 228, 228, 231;
+  --sidebar-accent-foreground: var(--color-base-content);
+  --sidebar-border: #e4e4e7;
+  --ring: var(--color-primary);
+  --ring-rgb: 66, 42, 213;
 }
 
 .reduce-motion,
@@ -304,7 +246,7 @@
   --color-destructive: var(--destructive);
   --color-destructive-foreground: var(--destructive-foreground);
   --color-success: var(--success);
-  --color-border: var(--border);
+  --color-border: var(--border-color);
   --color-input: var(--input);
   --color-ring: var(--ring);
   --color-chart-1: var(--chart-1);
@@ -336,11 +278,14 @@
     "Microsoft YaHei UI", "Noto Sans CJK SC", monospace;
   --font-pixel: "Silkscreen", "Geist Mono Variable", "PingFang SC",
     "Microsoft YaHei UI", "Noto Sans CJK SC", monospace;
-  --radius-sm: calc(var(--radius) - 4px);
-  --radius-md: calc(var(--radius) - 2px);
+  /* 偏移量也按 1.1 缩放，否则各档位增加的幅度不相同（偏移不变时 sm 会从 4px 变 4.8px = +20%，
+     md 从 6px 变 6.6px，看起来像只有小圆角变胖了）。缩放后每一档的实际像素都正好 +10%：
+     sm 4→4.4 / md 6→6.6 / lg 8→8.8 / xl 12→13.2 / 2xl 18→19.8 */
+  --radius-sm: calc(var(--radius) - 4.4px);
+  --radius-md: calc(var(--radius) - 2.2px);
   --radius-lg: var(--radius);
-  --radius-xl: calc(var(--radius) + 4px);
-  --radius-2xl: calc(var(--radius) + 10px);
+  --radius-xl: calc(var(--radius) + 4.4px);
+  --radius-2xl: calc(var(--radius) + 11px);
 }
 
 @layer base {
@@ -449,7 +394,7 @@
   /* The caption pane stays dark in both themes, so accent inks inside it must
      stay bright even when the light theme switches them to deep shades. */
   .media-caption-surface [class*="text-gold"] { color: #e3c269 !important; }
-  .media-caption-surface [class*="text-primary"] { color: #9bdd6b !important; }
+  .media-caption-surface [class*="text-primary"] { color: #818cf8 !important; }
   .media-caption-surface [class*="text-diamond"] { color: #6de0d0 !important; }
   .media-caption-surface [class*="text-ember"] { color: #e59b68 !important; }
   .media-caption-surface [class*="text-muted-foreground"] { color: #b9c6bb !important; }
@@ -467,7 +412,7 @@
   }
 
   .accent-glow {
-    box-shadow: 0 0 24px -10px rgba(var(--primary-rgb, 155, 221, 107), 0.65);
+    box-shadow: 0 0 24px -10px rgba(var(--primary-rgb, 96, 93, 255), 0.65);
   }
 
   .pixelated {
@@ -509,13 +454,13 @@
 [data-desktop-drag-region] { -webkit-app-region: drag; }
 
 /* 针对 Electron 22 (Chromium 108) 的全套半透明组件与高亮保底映射，杜绝纯色回退与文字遮挡 */
-.bg-primary\/5 { background-color: rgba(var(--primary-rgb, 155, 221, 107), 0.05) !important; }
-.bg-primary\/10 { background-color: rgba(var(--primary-rgb, 155, 221, 107), 0.1) !important; }
-.bg-primary\/15 { background-color: rgba(var(--primary-rgb, 155, 221, 107), 0.15) !important; }
-.bg-primary\/20 { background-color: rgba(var(--primary-rgb, 155, 221, 107), 0.2) !important; }
-.bg-primary\/25 { background-color: rgba(var(--primary-rgb, 155, 221, 107), 0.25) !important; }
-.bg-primary\/30 { background-color: rgba(var(--primary-rgb, 155, 221, 107), 0.3) !important; }
-.bg-primary\/40 { background-color: rgba(var(--primary-rgb, 155, 221, 107), 0.4) !important; }
+.bg-primary\/5 { background-color: rgba(var(--primary-rgb, 96, 93, 255), 0.05) !important; }
+.bg-primary\/10 { background-color: rgba(var(--primary-rgb, 96, 93, 255), 0.1) !important; }
+.bg-primary\/15 { background-color: rgba(var(--primary-rgb, 96, 93, 255), 0.15) !important; }
+.bg-primary\/20 { background-color: rgba(var(--primary-rgb, 96, 93, 255), 0.2) !important; }
+.bg-primary\/25 { background-color: rgba(var(--primary-rgb, 96, 93, 255), 0.25) !important; }
+.bg-primary\/30 { background-color: rgba(var(--primary-rgb, 96, 93, 255), 0.3) !important; }
+.bg-primary\/40 { background-color: rgba(var(--primary-rgb, 96, 93, 255), 0.4) !important; }
 
 /* success 语义色也要有 rgba 保底：Chromium 108 不支持 color-mix 时会退回
    纯色 var(--success)，与同色文字叠加后徽标内容完全不可见。 */
@@ -550,49 +495,49 @@
 .hover\:bg-gold\/20:hover { background-color: rgba(var(--gold-rgb, 227, 194, 105), 0.2) !important; }
 
 /* 细粒度任意值透明度保底 */
-.bg-primary\/\[0\.02\] { background-color: rgba(var(--primary-rgb, 155, 221, 107), 0.02) !important; }
-.bg-primary\/\[0\.03\] { background-color: rgba(var(--primary-rgb, 155, 221, 107), 0.03) !important; }
-.bg-primary\/\[0\.035\] { background-color: rgba(var(--primary-rgb, 155, 221, 107), 0.035) !important; }
-.bg-primary\/\[0\.04\] { background-color: rgba(var(--primary-rgb, 155, 221, 107), 0.04) !important; }
-.bg-primary\/\[0\.045\] { background-color: rgba(var(--primary-rgb, 155, 221, 107), 0.045) !important; }
-.bg-primary\/\[0\.05\] { background-color: rgba(var(--primary-rgb, 155, 221, 107), 0.05) !important; }
-.bg-primary\/\[0\.055\] { background-color: rgba(var(--primary-rgb, 155, 221, 107), 0.055) !important; }
-.bg-primary\/\[0\.06\] { background-color: rgba(var(--primary-rgb, 155, 221, 107), 0.06) !important; }
-.bg-primary\/\[0\.07\] { background-color: rgba(var(--primary-rgb, 155, 221, 107), 0.07) !important; }
+.bg-primary\/\[0\.02\] { background-color: rgba(var(--primary-rgb, 96, 93, 255), 0.02) !important; }
+.bg-primary\/\[0\.03\] { background-color: rgba(var(--primary-rgb, 96, 93, 255), 0.03) !important; }
+.bg-primary\/\[0\.035\] { background-color: rgba(var(--primary-rgb, 96, 93, 255), 0.035) !important; }
+.bg-primary\/\[0\.04\] { background-color: rgba(var(--primary-rgb, 96, 93, 255), 0.04) !important; }
+.bg-primary\/\[0\.045\] { background-color: rgba(var(--primary-rgb, 96, 93, 255), 0.045) !important; }
+.bg-primary\/\[0\.05\] { background-color: rgba(var(--primary-rgb, 96, 93, 255), 0.05) !important; }
+.bg-primary\/\[0\.055\] { background-color: rgba(var(--primary-rgb, 96, 93, 255), 0.055) !important; }
+.bg-primary\/\[0\.06\] { background-color: rgba(var(--primary-rgb, 96, 93, 255), 0.06) !important; }
+.bg-primary\/\[0\.07\] { background-color: rgba(var(--primary-rgb, 96, 93, 255), 0.07) !important; }
 
-.border-primary\/20 { border-color: rgba(var(--primary-rgb, 155, 221, 107), 0.2) !important; }
-.border-primary\/25 { border-color: rgba(var(--primary-rgb, 155, 221, 107), 0.25) !important; }
-.border-primary\/30 { border-color: rgba(var(--primary-rgb, 155, 221, 107), 0.3) !important; }
-.border-primary\/35 { border-color: rgba(var(--primary-rgb, 155, 221, 107), 0.35) !important; }
-.border-primary\/40 { border-color: rgba(var(--primary-rgb, 155, 221, 107), 0.4) !important; }
-.border-primary\/45 { border-color: rgba(var(--primary-rgb, 155, 221, 107), 0.45) !important; }
-.border-primary\/50 { border-color: rgba(var(--primary-rgb, 155, 221, 107), 0.5) !important; }
+.border-primary\/20 { border-color: rgba(var(--primary-rgb, 96, 93, 255), 0.2) !important; }
+.border-primary\/25 { border-color: rgba(var(--primary-rgb, 96, 93, 255), 0.25) !important; }
+.border-primary\/30 { border-color: rgba(var(--primary-rgb, 96, 93, 255), 0.3) !important; }
+.border-primary\/35 { border-color: rgba(var(--primary-rgb, 96, 93, 255), 0.35) !important; }
+.border-primary\/40 { border-color: rgba(var(--primary-rgb, 96, 93, 255), 0.4) !important; }
+.border-primary\/45 { border-color: rgba(var(--primary-rgb, 96, 93, 255), 0.45) !important; }
+.border-primary\/50 { border-color: rgba(var(--primary-rgb, 96, 93, 255), 0.5) !important; }
 
-.ring-primary\/30 { --tw-ring-color: rgba(var(--primary-rgb, 155, 221, 107), 0.3) !important; }
-.ring-primary\/40 { --tw-ring-color: rgba(var(--primary-rgb, 155, 221, 107), 0.4) !important; }
-.ring-primary\/50 { --tw-ring-color: rgba(var(--primary-rgb, 155, 221, 107), 0.5) !important; }
+.ring-primary\/30 { --tw-ring-color: rgba(var(--primary-rgb, 96, 93, 255), 0.3) !important; }
+.ring-primary\/40 { --tw-ring-color: rgba(var(--primary-rgb, 96, 93, 255), 0.4) !important; }
+.ring-primary\/50 { --tw-ring-color: rgba(var(--primary-rgb, 96, 93, 255), 0.5) !important; }
 
 /* Tailwind already emits `.text-primary { color: var(--primary) }`. A global
    !important override here used to beat every hover/active/selected variant,
    e.g. `hover:text-accent-foreground`, making those states unreadable. */
 
 /* 悬停与组合选择器高亮状态 */
-.hover\:bg-primary\/5:hover { background-color: rgba(var(--primary-rgb, 155, 221, 107), 0.05) !important; }
-.hover\:bg-primary\/10:hover { background-color: rgba(var(--primary-rgb, 155, 221, 107), 0.1) !important; }
-.hover\:bg-primary\/15:hover { background-color: rgba(var(--primary-rgb, 155, 221, 107), 0.15) !important; }
-.hover\:bg-primary\/20:hover { background-color: rgba(var(--primary-rgb, 155, 221, 107), 0.2) !important; }
+.hover\:bg-primary\/5:hover { background-color: rgba(var(--primary-rgb, 96, 93, 255), 0.05) !important; }
+.hover\:bg-primary\/10:hover { background-color: rgba(var(--primary-rgb, 96, 93, 255), 0.1) !important; }
+.hover\:bg-primary\/15:hover { background-color: rgba(var(--primary-rgb, 96, 93, 255), 0.15) !important; }
+.hover\:bg-primary\/20:hover { background-color: rgba(var(--primary-rgb, 96, 93, 255), 0.2) !important; }
 
 .group:hover .group-hover\:bg-primary\/10 {
-  background-color: rgba(var(--primary-rgb, 155, 221, 107), 0.1) !important;
+  background-color: rgba(var(--primary-rgb, 96, 93, 255), 0.1) !important;
 }
 .group:hover .group-hover\:border-primary\/25 {
-  border-color: rgba(var(--primary-rgb, 155, 221, 107), 0.25) !important;
+  border-color: rgba(var(--primary-rgb, 96, 93, 255), 0.25) !important;
 }
 .group:hover .group-hover\:border-primary\/30 {
-  border-color: rgba(var(--primary-rgb, 155, 221, 107), 0.3) !important;
+  border-color: rgba(var(--primary-rgb, 96, 93, 255), 0.3) !important;
 }
 .group:hover .group-hover\:border-primary\/45 {
-  border-color: rgba(var(--primary-rgb, 155, 221, 107), 0.45) !important;
+  border-color: rgba(var(--primary-rgb, 96, 93, 255), 0.45) !important;
 }
 .group:hover .group-hover\:text-primary {
   color: var(--primary);
@@ -622,13 +567,13 @@
 
 /* Chromium 108 fallback for data-[state=active] primary opacity utilities */
 .data-\[state\=active\]\:bg-primary\/10[data-state="active"] {
-  background-color: rgba(var(--primary-rgb, 155, 221, 107), 0.1) !important;
+  background-color: rgba(var(--primary-rgb, 96, 93, 255), 0.1) !important;
 }
 .light .data-\[state\=active\]\:bg-primary\/10[data-state="active"] {
   background-color: rgba(var(--primary-rgb), 0.14) !important;
 }
 .data-\[state\=active\]\:border-primary\/50[data-state="active"] {
-  border-color: rgba(var(--primary-rgb, 155, 221, 107), 0.5) !important;
+  border-color: rgba(var(--primary-rgb, 96, 93, 255), 0.5) !important;
 }
 .light .data-\[state\=active\]\:border-primary\/50[data-state="active"] {
   border-color: rgba(var(--primary-rgb), 0.65) !important;
@@ -756,3 +701,102 @@
 .bg-black\/60 { background-color: rgba(0, 0, 0, 0.6) !important; }
 .bg-black\/70 { background-color: rgba(0, 0, 0, 0.7) !important; }
 .bg-black\/80 { background-color: rgba(0, 0, 0, 0.8) !important; }
+
+/* 侧边栏主导航：悬停 / 键盘焦点底色 + 焦点环（Chromium 108 保底）。
+   daisyUI 的 :hover 与 :focus-visible 共用同一条 color-mix 背景，走「不透明 fallback + @supports
+   覆盖」两段式；一旦降级失败就退成不透明 base-content（深色主题下近纯白），而文字色同为
+   base-content，于是悬停/聚焦变成白底白字。这里给两者都补上等价的 10% 半透明值。
+   两个排除都必要：本规则在 @layer 之外，无层声明会压过 daisyUI 选中组的 background-color
+   （与特异性无关），不排除则「悬停/聚焦当前选中项」会把选中底色刷成悬停色，选中态当场消失。
+   反过来，daisyUI 的选中组特异性是 (0,4,0)：本文件 hover 组是 (0,4,4)（高于它，所以不排除就会
+   把选中底色刷成悬停色），焦点环组只有 (0,2,2)（低于它）——后者**必须留在 @layer 之外**：一旦
+   被挪进 @layer utilities，普通项上还有环、唯独当前选中项上会消失，而选中项正是用户最常停留
+   的那一项，这种漏点极难发现。
+   不加 !important：文件上方 513 行已记录过 !important 会冻结 hover/focus 变体的坑。 */
+aside nav .menu > li > button:not(.menu-active):not([aria-current="page"]):hover,
+aside nav .menu > li > button:not(.menu-active):not([aria-current="page"]):focus-visible {
+  background-color: rgba(var(--foreground-rgb, 236, 249, 255), 0.1);
+}
+
+/* 焦点环。作用域取 `aside :is(button, a[href])` 而不是只写导航项：侧栏里除 5 个导航项外
+   还有账号卡（<button class="card">）与「收起菜单」（btn btn-ghost），而 daisyUI 的
+   focus-visible 清单里 .btn 与 .card 都不在内 —— 键盘 Tab 到这两处会落到「看不见的焦点」上。
+   注意本条是**容器通用**的：全应用 5 个 <aside> 都会命中（Chrome 侧栏 + HomeView /
+   DownloadCatalog / VersionSelect / VersionSettings 四个内容侧栏），这是有意接受的扩散
+   （焦点更可见，WCAG 2.4.7 方向），不是漏写。若要收窄，给侧栏加稳定钩子（如 data-sidebar）
+   再改写作用域，不要靠 :first-of-type 之类的位置选择器。
+   本条不加排除：选中项同样必须看得见焦点环（底色由上面那条排除保护）。
+   实现细节：daisyUI 在该组写了 outline-style:none + 透明 outline，必须用 outline 简写一次
+   覆盖 width/style/color；outline-offset 必须写在简写之后（简写会把它重置为 0，闸门 [6] 断言此项）。
+   作用域只覆盖 `button` 与 `a[href]` 两类元素。侧栏若新增其它可聚焦元素
+   （`div[role=button]`、`summary`、自定义 switch），需自行提供焦点样式或扩展本规则，
+   否则环会静默不生效。**扩展时不要直接写成
+   `:is(button, a[href], [role=button], [tabindex])`** —— HomeView:1372 那个
+   `div[role=button]` 自带 `focus-visible:ring-2`，扩进来会立刻变成 ring + outline 双环，
+   扩展前需先处理那处的 ring，属下一轮 B 块议题。 */
+/* ⚠ 禁止移入 @layer：daisyUI 的 .menu …:focus-visible 特异性 (0,4,0) 高于本条的 (0,2,2)，
+   本条全靠「无层优先」生效。挪进 @layer 后死的只有 5 个导航项（账号卡 .card 与收起按钮
+   .btn-ghost 不匹配高特异性那条，环仍在），Tab 一遍看不出异常。见 scripts/check-nav-state.sh [13]。 */
+aside :is(button, a[href]):focus-visible {
+  outline: 2px solid rgba(var(--ring-rgb, 96, 93, 255), 1);
+  outline-offset: 2px;
+}
+
+/* 手型光标。daisyUI 只在 :hover 那条规则里给 cursor:pointer（该声明未被翻译器删除），
+   这里提到基础规则：选中项与键盘聚焦后鼠标移过时也保持一致的手型。 */
+aside nav .menu > li > button {
+  cursor: pointer;
+}
+
+/* 禁用态按钮的文字。DaisyUI 是 base-content 20%（dark ≈1.9:1、light ≈1.5:1），修复后 alpha
+   真的生效，禁用按钮上写了什么基本读不出来。这与本文件 673-681 行「禁用标签也要可读」的既定
+   政策冲突，而 opacity 救不了写在 color 上的 alpha，所以直接按无层规则把墨色抬到 65%
+   （dark 7.28:1 / light 5.36:1）。
+   禁用的视觉线索只剩三条：α0.65 的文字、daisyUI 的 10% 底、以及无 hover 响应。
+   没有 cursor 线索 —— 产物里 13 条 cursor:not-allowed 全部落在 .range / .toggle / .input /
+   .select / .checkbox / .file-input / .textarea 与两个 Tailwind 变体上，没有一条在 .btn；
+   且 .btn 禁用态带 pointer-events:none，光标落到父级。
+   **注意这只对 .btn 成立**：其它禁用控件（.input:disabled 等）不带 pointer-events:none，
+   not-allowed 正常生效，不要一并删除（HomeView:1618 / MultiplayerRoomResources:135 /
+   ui/label.tsx:9 / lib/pcl-homepage.ts:490 四处都是有效用法）。
+   （核验：产物 grep -c 'cursor:not-allowed' = 13；产物 .btn 规则内含该声明 = 0，即
+   grep -o '\.btn[^{]*{[^}]*cursor:not-allowed' 无命中）
+   注意本条同时命中 [aria-disabled="true"]：它的淡出已经由这里的 color alpha 表达，
+   后续不要再叠一层 opacity，否则会变成双淡。 */
+.btn:is(.btn-disabled, :disabled, [disabled], [aria-disabled="true"]) {
+  color: rgba(var(--foreground-rgb, 236, 249, 255), 0.65);
+}
+
+/* 「下载中」角标（badge-warning badge-soft，全站唯一实例）：
+   1. 底色补成 8% 金 tint。翻译器无法在构建期对两个运行时变量做通道加权，只能给出近似的
+      单色 tint；badge-soft 的 soft 语义就是浅染色，必须保住 0.08 这一档（不要写成实底）。
+   2. light 主题下浅金墨 #a16207 在 8% 金底上只有 4.19:1，remap 到 #8a4d00（沿用本文件
+      amber 系 remap 的先例），dark 不动。只命中 .badge-warning.badge-soft 这个组合：
+      --badge-color 同时驱动 color 与底色基色，只写 .badge-soft 会让 success/info/error
+      的软徽标一起变棕。 */
+.badge-warning.badge-soft {
+  background-color: rgba(var(--gold-rgb, 252, 183, 0), 0.08);
+}
+.light .badge-warning.badge-soft,
+[data-theme="light"] .badge-warning.badge-soft {
+  --badge-color: #8a4d00;
+}
+
+/* 圆角 +10%：daisyUI 组件半径令牌。
+   daisyUI 把这三条写在 @layer base 的主题块里（:root:not([data-theme])、
+   [data-theme=light]、[data-theme=dark] 各一份），所以覆盖必须放在所有 @layer 之外——
+   层序优先于特异性，无层声明压过全部层内声明，写进 @layer base 会被 daisyUI 自己盖掉。
+   作用域跟着主题选择器一起列全，避免只覆盖默认那份、切主题后半径回弹。
+   field 0.25→0.275rem（按钮 / 输入框 / select / tab）、
+   selector 0.5→0.55rem（徽标 / 分页）、box 0.5→0.55rem（卡片 / 弹窗 / 抽屉）。
+   --radius-selector-max 是 calc(×3)，自动跟随，不用另写。 */
+:root,
+:root:not([data-theme]),
+.light,
+.dark,
+[data-theme="light"],
+[data-theme="dark"] {
+  --radius-field: 0.275rem;
+  --radius-selector: 0.55rem;
+  --radius-box: 0.55rem;
+}

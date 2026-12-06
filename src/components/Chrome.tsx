@@ -55,10 +55,10 @@ export function TitleBar({ demo, title }: { demo: boolean; title?: string }) {
   }, []);
 
   return (
-    <header className="flex h-11 shrink-0 items-center border-b border-border/70 bg-sidebar/95 backdrop-blur-xs pl-4">
+    <header className="navbar h-11 min-h-11 shrink-0 border-b border-base-300 bg-base-200/95 px-3 py-0 backdrop-blur-xs">
       <div className="flex items-center gap-2.5" data-desktop-drag-region>
         <img src="/logo.png" alt="" className="size-5 shrink-0 rounded-[4px] object-contain shadow-xs [image-rendering:pixelated]" />
-        <span className="font-pixel text-[11px] tracking-[0.16em] text-foreground">
+        <span className="font-pixel text-[11px] tracking-[0.16em] text-base-content">
           {title?.trim() || "OPEN-SOURCE MINECRAFT LAUNCHER"}
         </span>
       </div>
@@ -76,11 +76,11 @@ export function TitleBar({ demo, title }: { demo: boolean; title?: string }) {
           {t("预览模式")}
         </Badge>
       ) : null}
-      <div className="flex items-center gap-0.5 pr-1.5">
+      <div className="flex items-center gap-1">
         <Button
           variant="ghost"
-          size="icon-sm"
-          className="rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
+          size="icon-xs"
+          className="size-7 text-base-content/70 hover:text-base-content"
           aria-label={t("最小化")}
           onClick={() => withWindow((window) => window.minimize())}
         >
@@ -88,8 +88,8 @@ export function TitleBar({ demo, title }: { demo: boolean; title?: string }) {
         </Button>
         <Button
           variant="ghost"
-          size="icon-sm"
-          className="rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
+          size="icon-xs"
+          className="size-7 text-base-content/70 hover:text-base-content"
           aria-label={maximized ? t("还原窗口") : t("最大化")}
           onClick={() =>
             withWindow(async (window) => {
@@ -102,8 +102,8 @@ export function TitleBar({ demo, title }: { demo: boolean; title?: string }) {
         </Button>
         <Button
           variant="ghost"
-          size="icon-sm"
-          className="rounded-md text-muted-foreground hover:bg-destructive hover:text-destructive-foreground"
+          size="icon-xs"
+          className="size-7 text-base-content/70 hover:btn-error"
           aria-label={t("关闭")}
           onClick={() => withWindow((window) => window.close())}
         >
@@ -208,7 +208,7 @@ export function Sidebar({
   return (
     <aside
       className={cn(
-        "flex shrink-0 flex-col border-r border-border/70 bg-sidebar py-4 transition-[width] duration-200",
+        "flex shrink-0 flex-col border-r border-base-300 bg-base-200 py-4 transition-[width] duration-200",
         collapsed ? "w-[72px] px-2" : "w-[232px] px-3",
       )}
     >
@@ -216,7 +216,7 @@ export function Sidebar({
           the rail reads as one column instead of alternating wide/round rows. */}
       <button
         className={cn(
-          "group flex items-center rounded-xl border border-sidebar-border bg-sidebar-accent/40 text-left transition-colors hover:bg-sidebar-accent",
+          "card card-border group flex flex-row items-center bg-base-100 text-left transition-colors hover:bg-base-300/60",
           collapsed ? "mx-auto size-12 justify-center p-0" : "w-full gap-3 p-2.5",
         )}
         onClick={() => onNavigate("settings")}
@@ -230,8 +230,8 @@ export function Sidebar({
       >
         <div
           className={cn(
-            "overflow-hidden border border-border/70 bg-background",
-            collapsed ? "rounded-xl" : "rounded-lg",
+            "overflow-hidden border border-base-300 bg-base-200",
+            collapsed ? "rounded-box" : "rounded-field",
           )}
         >
           <Avatar
@@ -251,13 +251,8 @@ export function Sidebar({
                   {signedInName || playerName}
                 </span>
                 <Badge
-                  variant="outline"
-                  className={cn(
-                    "h-4 shrink-0 px-1.5 text-[9px] font-normal",
-                    signedInName
-                      ? "border-primary/40 text-primary"
-                      : "border-border/80 text-muted-foreground",
-                  )}
+                  variant={signedInName ? "default" : "outline"}
+                  className="badge-xs shrink-0 font-normal"
                 >
                   {signedInName ? t("正版") : t("离线")}
                 </Badge>
@@ -269,112 +264,104 @@ export function Sidebar({
       </button>
 
       {!collapsed ? (
-        <p className="mb-2 mt-7 px-3 text-[11px] font-medium text-muted-foreground/70">
+        <p className="mb-1.5 mt-6 px-3 text-[11px] font-medium text-base-content/65">
           {t("导航")}
         </p>
       ) : (
-        <div className="my-4 h-px bg-sidebar-border" />
+        <div className="divider my-3 h-px" />
       )}
-      <nav
-        className={cn("flex flex-col gap-1", collapsed && "mt-0")}
-        aria-label={t("主导航")}
-      >
-        {NAV_ITEMS.filter(
-          (item) => item.id !== "extensions" || extensionsEnabled,
-        ).map((item) => {
-          const Icon = item.icon;
-          const active =
-            view === item.id ||
-            (item.id === "download" &&
-              (view === "download-progress" || view === "version-install"));
-          const showCount = item.id === "version-select" && installedCount > 0;
-          const showDownloading = item.id === "download" && Boolean(installingVersion);
-          return (
-            <button
-              key={item.id}
-              className={cn(
-                "group relative flex items-center text-[13px] text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
-                collapsed
-                  ? "mx-auto size-12 justify-center rounded-xl"
-                  : "h-9 gap-2.5 rounded-lg px-3",
-                active && "bg-primary/10 border border-primary/25 font-medium text-primary shadow-xs dark:border-transparent dark:bg-sidebar-accent dark:text-sidebar-accent-foreground",
-              )}
-              onClick={() => onNavigate(item.id)}
-              onPointerEnter={() => onPrefetch?.(item.id)}
-              onFocus={() => onPrefetch?.(item.id)}
-              aria-current={active ? "page" : undefined}
-              aria-label={collapsed ? t(item.label) : undefined}
-              title={
-                collapsed
-                  ? `${t(item.label)} — ${t(item.hint)}`
-                  : t(item.hint)
-              }
-            >
-              {active ? (
-                <span
+      <nav aria-label={t("主导航")}>
+        <ul className={cn("menu menu-sm w-full gap-1 p-0", collapsed && "items-center")}>
+          {NAV_ITEMS.filter(
+            (item) => item.id !== "extensions" || extensionsEnabled,
+          ).map((item) => {
+            const Icon = item.icon;
+            const active =
+              view === item.id ||
+              (item.id === "download" &&
+                (view === "download-progress" || view === "version-install"));
+            const showCount = item.id === "version-select" && installedCount > 0;
+            const showDownloading = item.id === "download" && Boolean(installingVersion);
+            return (
+              <li key={item.id} className={collapsed ? "w-12" : "w-full"}>
+                <button
+                  type="button"
                   className={cn(
-                    "absolute top-1.5 bottom-1.5 w-1 rounded-full bg-primary",
-                    collapsed ? "left-1" : "left-0",
+                    "relative flex items-center text-[13px]",
+                    collapsed
+                      ? "size-12 justify-center p-0"
+                      : "h-9 gap-2.5 px-3",
+                    active && "menu-active font-medium",
                   )}
-                />
-              ) : null}
-              <Icon
-                className={cn(
-                  "size-4 shrink-0 transition-colors",
-                  active ? "text-primary" : "text-muted-foreground/80",
-                  showDownloading && !active && "text-gold",
-                )}
-              />
-              {!collapsed ? (
-                <>
-                  <span className="flex-1 text-left">{t(item.label)}</span>
-                  {showCount ? (
-                    <Badge
-                      variant={active ? "secondary" : "outline"}
-                      className="h-5 min-w-5 justify-center px-1 font-mono text-[10px] font-normal"
-                    >
-                      {installedCount}
-                    </Badge>
+                  onClick={() => onNavigate(item.id)}
+                  onPointerEnter={() => onPrefetch?.(item.id)}
+                  onFocus={() => onPrefetch?.(item.id)}
+                  aria-current={active ? "page" : undefined}
+                  aria-label={collapsed ? t(item.label) : undefined}
+                  title={
+                    collapsed
+                      ? `${t(item.label)} — ${t(item.hint)}`
+                      : t(item.hint)
+                  }
+                >
+                  <Icon
+                    className={cn(
+                      "size-4 shrink-0",
+                      showDownloading && !active && "text-warning",
+                    )}
+                  />
+                  {!collapsed ? (
+                    <>
+                      <span className="flex-1 text-left">{t(item.label)}</span>
+                      {showCount ? (
+                        <Badge
+                          variant={active ? "secondary" : "outline"}
+                          className="h-5 min-w-5 justify-center px-1 font-mono text-[10px] font-normal"
+                        >
+                          {installedCount}
+                        </Badge>
+                      ) : null}
+                      {showDownloading ? (
+                        <Badge
+                          variant="outline"
+                          className="badge-warning badge-soft h-5 gap-1 px-1.5 text-[9px] font-normal"
+                        >
+                          <StatusDot tone="pending" />
+                          {t("下载中")}
+                        </Badge>
+                      ) : null}
+                    </>
+                  ) : showCount || showDownloading ? (
+                    <span
+                      className={cn(
+                        "absolute right-2 top-2 size-1.5 rounded-full",
+                        showDownloading ? "animate-pulse bg-warning" : "bg-primary",
+                      )}
+                    />
                   ) : null}
-                  {showDownloading ? (
-                    <Badge
-                      variant="outline"
-                      className="h-5 gap-1 border-gold/35 bg-gold/10 px-1.5 text-[9px] font-normal text-gold"
-                    >
-                      <StatusDot tone="pending" />
-                      {t("下载中")}
-                    </Badge>
-                  ) : null}
-                </>
-              ) : showCount || showDownloading ? (
-                <span
-                  className={cn(
-                    "absolute right-2 top-2 size-1.5 rounded-full",
-                    showDownloading ? "animate-pulse bg-gold" : "bg-primary",
-                  )}
-                />
-              ) : null}
-            </button>
-          );
-        })}
+                </button>
+              </li>
+            );
+          })}
+        </ul>
       </nav>
 
       <div className="flex-1" />
 
       {collapsed ? (
         <div
-          className="mx-auto flex size-12 flex-col items-center justify-center gap-1 rounded-xl border border-sidebar-border bg-sidebar-accent/30"
+          className="card card-border mx-auto flex size-12 flex-col items-center justify-center gap-1 bg-base-100"
           title={javaDetail ? `${javaLabel} — ${javaDetail}` : javaLabel}
         >
-          <Coffee className="size-4 text-gold" />
+          <Coffee className="size-4 text-warning" />
           <StatusDot
             tone={javaMajor ? "online" : javaDetecting ? "pending" : "warn"}
           />
         </div>
       ) : (
-        <div className="rounded-xl border border-sidebar-border bg-sidebar-accent/30 p-3">
-          <div className="flex items-center gap-2 text-[11px] font-medium text-foreground">
-            <Coffee className="size-3.5 text-gold" />
+        <div className="card card-border bg-base-100 p-3">
+          <div className="flex items-center gap-2 text-[11px] font-medium text-base-content">
+            <Coffee className="size-3.5 text-warning" />
             {javaLabel}
             <StatusDot
               tone={javaMajor ? "online" : javaDetecting ? "pending" : "warn"}
@@ -383,7 +370,7 @@ export function Sidebar({
           </div>
           {javaDetail ? (
             <p
-              className="mt-1.5 line-clamp-2 text-[10px] leading-4 text-muted-foreground"
+              className="mt-1.5 line-clamp-2 text-[10px] leading-4 text-base-content/65"
               title={javaPath || undefined}
             >
               {javaDetail}
@@ -395,10 +382,10 @@ export function Sidebar({
       <button
         type="button"
         className={cn(
-          "mt-2 flex items-center text-[11px] text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
+          "btn btn-ghost btn-xs mt-2 text-[11px] font-normal text-base-content/70",
           collapsed
-            ? "mx-auto size-12 justify-center rounded-xl"
-            : "h-8 gap-2 rounded-lg px-2.5",
+            ? "mx-auto size-12 justify-center p-0"
+            : "h-8 justify-start gap-2 px-2.5",
         )}
         onClick={onToggleCollapsed}
         aria-label={toggleLabel}
@@ -414,7 +401,7 @@ export function Sidebar({
 
       <div
         className={cn(
-          "mt-2 flex items-center gap-2 text-[10px] text-muted-foreground/70",
+          "mt-2 flex items-center gap-2 text-[10px] text-base-content/65",
           collapsed ? "justify-center" : "min-w-0 px-1",
         )}
         title={

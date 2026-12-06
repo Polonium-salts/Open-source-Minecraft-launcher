@@ -1,8 +1,7 @@
-import type { LauncherSettings } from "./types";
+import type { LauncherSettings } from "./types.ts";
 
-/** Accent used until someone picks their own color. Kept in one place so the
- * DOM theme and the settings preview can never disagree. */
-export const DEFAULT_ACCENT = "#9bdd6b";
+/** DaisyUI v5 default dark primary accent. */
+export const DEFAULT_ACCENT = "#605dff";
 
 const HEX_PATTERN = /^#[0-9a-fA-F]{6}$/;
 
@@ -83,75 +82,29 @@ export function getLightModePrimary(hex: string): string {
   return "#" + rgbParts.map((x) => x.toString(16).padStart(2, "0")).join("");
 }
 
-/**
- * Panel colors as [variable, saturation %, lightness %].
- *
- * Only the accent's *hue* is borrowed: saturation and lightness stay fixed, so
- * the launcher keeps the contrast ladder it always had (these mirror the values
- * in styles.css) while the window itself takes on the chosen color. Without
- * this the surfaces stayed green no matter what accent was picked, because the
- * stylesheet's neutrals are hardcoded.
- */
-const DARK_PANELS: ReadonlyArray<readonly [string, number, number]> = [
-  ["--background-solid", 9, 4],
-  ["--card-solid", 9, 6.5],
-  ["--popover-solid", 9, 8.5],
-  ["--secondary-solid", 11, 12],
-  ["--muted-solid", 10, 9.5],
-  ["--accent-solid", 12, 14.5],
-  ["--border", 13, 17],
-  ["--input", 13, 18.5],
-  ["--sidebar-solid", 9, 5.5],
-  ["--sidebar-accent-solid", 11, 11],
-  ["--sidebar-border", 13, 15.5],
-  ["--foreground", 8, 93.5],
-  ["--card-foreground", 8, 93.5],
-  ["--popover-foreground", 8, 93.5],
-  ["--secondary-foreground", 9, 88.5],
-  /* 68% keeps 9-11px muted labels >= 4.5:1 on the darkest panels. */
-  ["--muted-foreground", 7, 68],
-  ["--accent-foreground", 8, 95],
-  ["--sidebar-foreground", 8, 93.5],
-  ["--sidebar-accent-foreground", 8, 95],
-];
-
-const LIGHT_PANELS: ReadonlyArray<readonly [string, number, number]> = [
-  ["--background-solid", 12, 97],
-  ["--card-solid", 10, 100],
-  ["--popover-solid", 10, 100],
-  ["--secondary-solid", 12, 93],
-  ["--muted-solid", 12, 93],
-  ["--accent-solid", 14, 88],
-  ["--border", 15, 80],
-  ["--input", 15, 80],
-  ["--sidebar-solid", 12, 96],
-  ["--sidebar-accent-solid", 14, 88],
-  ["--sidebar-border", 15, 80],
-  ["--foreground", 13, 10],
-  ["--card-foreground", 13, 10],
-  ["--popover-foreground", 13, 10],
-  ["--secondary-foreground", 13, 15],
-  /* 32% keeps muted text >= 6:1 on white cards (38% was borderline). */
-  ["--muted-foreground", 10, 32],
-  ["--accent-foreground", 13, 10],
-  ["--sidebar-foreground", 13, 10],
-  ["--sidebar-accent-foreground", 13, 10],
-];
-
-/** Repaints every derived surface (they all reference these solid tokens). */
-function applyPanelHue(root: HTMLElement, hue: number, dark: boolean): void {
-  const panels = dark ? DARK_PANELS : LIGHT_PANELS;
-  for (const [token, saturation, lightness] of panels) {
-    root.style.setProperty(token, `hsl(${hue}, ${saturation}%, ${lightness}%)`);
-    root.style.setProperty(`${token}-rgb`, hslToRgb(hue, saturation, lightness));
-  }
-}
+const CUSTOM_ACCENT_TOKENS = [
+  "--primary",
+  "--primary-rgb",
+  "--primary-foreground",
+  "--primary-fg-rgb",
+  "--color-primary",
+  "--color-primary-rgb",
+  "--color-primary-content",
+  "--color-primary-content-rgb",
+  "--ring",
+  "--ring-rgb",
+  "--sidebar-primary",
+  "--sidebar-primary-foreground",
+  "--sidebar-ring",
+  "--chart-1",
+] as const;
 
 export function applyThemeToDom(settings: LauncherSettings): void {
   if (typeof document === "undefined") return;
 
   const root = document.documentElement;
-  const { color, fg } = getEffectivePrimaryColor(settings);
+  const rawCustom = (settings.customThemeColor ?? "").trim();
+  const hasCustomAccent = HEX_PATTERN.test(rawCustom) && rawCustom.toLowerCase() !== DEFAULT_ACCENT;
 
   const mode = settings.themeMode ?? "dark";
   const isDark =
@@ -160,27 +113,36 @@ export function applyThemeToDom(settings: LauncherSettings): void {
       typeof window !== "undefined" &&
       window.matchMedia("(prefers-color-scheme: dark)").matches);
 
-  const activeColor = isDark ? color : getLightModePrimary(color);
-  const activeFg = isDark ? fg : "#ffffff";
-  const primaryRgb = hexToRgb(activeColor);
-  const primaryFgRgb = hexToRgb(activeFg === "#ffffff" ? "#ffffff" : "#0b1408");
+  // 1. Keep DaisyUI's native light/dark themes intact unless the user explicitly picks a custom accent.
+  if (hasCustomAccent) {
+    const { color, fg } = getEffectivePrimaryColor(settings);
+    const activeColor = isDark ? color : getLightModePrimary(color);
+    const activeFg = isDark ? fg : "#ffffff";
+    const primaryRgb = hexToRgb(activeColor);
+    const primaryFgRgb = hexToRgb(activeFg === "#ffffff" ? "#ffffff" : "#0b1408");
 
-  // 1. Primary & accent CSS variables
-  root.style.setProperty("--primary", activeColor);
-  root.style.setProperty("--primary-rgb", primaryRgb);
-  root.style.setProperty("--primary-foreground", activeFg);
-  root.style.setProperty("--primary-fg-rgb", primaryFgRgb);
-  root.style.setProperty("--ring", activeColor);
-  root.style.setProperty("--ring-rgb", primaryRgb);
-  root.style.setProperty("--sidebar-primary", activeColor);
-  root.style.setProperty("--sidebar-primary-foreground", activeFg);
-  root.style.setProperty("--sidebar-ring", activeColor);
-  root.style.setProperty("--chart-1", activeColor);
+    root.style.setProperty("--primary", activeColor);
+    root.style.setProperty("--primary-rgb", primaryRgb);
+    root.style.setProperty("--primary-foreground", activeFg);
+    root.style.setProperty("--primary-fg-rgb", primaryFgRgb);
+    root.style.setProperty("--color-primary", activeColor);
+    root.style.setProperty("--color-primary-rgb", primaryRgb);
+    root.style.setProperty("--color-primary-content", activeFg);
+    root.style.setProperty("--color-primary-content-rgb", primaryFgRgb);
+    root.style.setProperty("--ring", activeColor);
+    root.style.setProperty("--ring-rgb", primaryRgb);
+    root.style.setProperty("--sidebar-primary", activeColor);
+    root.style.setProperty("--sidebar-primary-foreground", activeFg);
+    root.style.setProperty("--sidebar-ring", activeColor);
+    root.style.setProperty("--chart-1", activeColor);
+  } else {
+    for (const token of CUSTOM_ACCENT_TOKENS) {
+      root.style.removeProperty(token);
+    }
+  }
 
-  // 2. Panel surfaces, tinted with the accent's hue
-  applyPanelHue(root, accentHue(color), isDark);
-
-  // 3. Light / Dark mode
+  // 2. Light / Dark mode (drives DaisyUI `[data-theme]`)
+  root.setAttribute("data-theme", isDark ? "dark" : "light");
   if (isDark) {
     root.classList.add("dark");
     root.classList.remove("light");

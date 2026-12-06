@@ -55,36 +55,77 @@ pub enum DownloadError {
     SegmentHttp { url: String, status: u16 },
     #[error("分片 {secs} 秒没有收到数据 ({url})")]
     SegmentStalled { url: String, secs: u64 },
+    #[error("分片超过 {secs} 秒仍未完成 ({url})")]
+    SegmentDeadline { url: String, secs: u64 },
     #[error("分片下载中断 ({url}): {source}")]
     SegmentStreamInterrupted { url: String, source: reqwest::Error },
     #[error("分片返回字节超出范围")]
     SegmentOverflow,
     #[error("分片长度不完整: 期望 {expected}, 实际 {actual}")]
     SegmentShort { expected: u64, actual: u64 },
+    /// 分片在 50% 处对半切分时被切边终止：这不是失败，调用方把两个半段
+    /// 重新入队即可（见 `types::SEGMENT_RESPLIT_MIN`）。
+    #[error("分片已切分为两段继续下载")]
+    SegmentResplit,
+    #[error("线路速度过慢 ({url}): {rate} B/s，低于 {floor} B/s")]
+    SlowLine { url: String, rate: u64, floor: u64 },
 
     // ---- 文件系统（旧文案前缀保留）----
     #[error("无法创建目录 {path}: {source}")]
-    CreateDir { path: String, source: std::io::Error },
+    CreateDir {
+        path: String,
+        source: std::io::Error,
+    },
     #[error("无法写入 {path}: {source}")]
-    CreatePart { path: String, source: std::io::Error },
+    CreatePart {
+        path: String,
+        source: std::io::Error,
+    },
     #[error("写入失败 {path}: {source}")]
-    WritePart { path: String, source: std::io::Error },
+    WritePart {
+        path: String,
+        source: std::io::Error,
+    },
     #[error("无法创建分片文件 {path}: {source}")]
-    CreateSegmentFile { path: String, source: std::io::Error },
+    CreateSegmentFile {
+        path: String,
+        source: std::io::Error,
+    },
     #[error("无法预分配文件空间 {path}: {source}")]
-    Preallocate { path: String, source: std::io::Error },
+    Preallocate {
+        path: String,
+        source: std::io::Error,
+    },
     #[error("无法打开分片文件 {path}: {source}")]
-    OpenSegmentFile { path: String, source: std::io::Error },
+    OpenSegmentFile {
+        path: String,
+        source: std::io::Error,
+    },
     #[error("分片定位失败 {path}: {source}")]
-    SegmentSeek { path: String, source: std::io::Error },
+    SegmentSeek {
+        path: String,
+        source: std::io::Error,
+    },
     #[error("分片写入失败 {path}: {source}")]
-    SegmentWrite { path: String, source: std::io::Error },
+    SegmentWrite {
+        path: String,
+        source: std::io::Error,
+    },
     #[error("分片刷新失败 {path}: {source}")]
-    SegmentFlush { path: String, source: std::io::Error },
+    SegmentFlush {
+        path: String,
+        source: std::io::Error,
+    },
     #[error("无法保存 {path}: {source}")]
-    CommitRename { path: String, source: std::io::Error },
+    CommitRename {
+        path: String,
+        source: std::io::Error,
+    },
     #[error("无法读取 {path}: {source}")]
-    ReadForHash { path: String, source: std::io::Error },
+    ReadForHash {
+        path: String,
+        source: std::io::Error,
+    },
 
     // ---- 校验与续传 ----
     /// `FileChecker` 的尺寸/SHA-1 校验失败等已格式化文案（逐字节兼容旧实现）。
@@ -93,7 +134,10 @@ pub enum DownloadError {
     #[error("进度写入失败: {0}")]
     MetaSerde(String),
     #[error("进度写入失败 {path}: {source}")]
-    MetaWrite { path: String, source: std::io::Error },
+    MetaWrite {
+        path: String,
+        source: std::io::Error,
+    },
     #[error("下载未完成，可以继续下载")]
     Incomplete,
 
@@ -117,7 +161,39 @@ impl DownloadError {
             | DownloadError::SegmentStreamInterrupted { .. }
             | DownloadError::Stalled { .. }
             | DownloadError::SegmentStalled { .. }
+            | DownloadError::SegmentDeadline { .. }
+            | DownloadError::SlowLine { .. }
             | DownloadError::Incomplete => true,
+            _ => false,
+        }
+    }
+}
+
+impl DownloadError {
+    /// 这个错误是否只说明"这条线路现在不好"，而不是"这个文件/这个源拿不到"。
+    ///
+    /// 旧实现对 `SlowLink` / `Unknown` 类失败计数超出阈值就 `mark_failed`，
+    /// 结果是"文件只剩几个分片时网络一抖，整条镜像链被禁用，后面的文件
+    /// 全部落到最后一个最慢的源上，速度掉到几十 KB/s"。这类失败应该只
+    /// 降权（`fail_count`），不应把源从后续文件里摘掉。
+    pub fn is_line_quality(&self) -> bool {
+        match self {
+            DownloadError::Stalled { .. }
+            | DownloadError::SegmentStalled { .. }
+            | DownloadError::SegmentDeadline { .. }
+            | DownloadError::SlowLine { .. }
+            | DownloadError::Transport { .. }
+            | DownloadError::StreamInterrupted { .. }
+            | DownloadError::SegmentTransport { .. }
+            | DownloadError::SegmentRedirectTransport { .. }
+            | DownloadError::SegmentStreamInterrupted { .. }
+            | DownloadError::ProbeTransport { .. }
+            | DownloadError::ProbeRedirectTransport { .. }
+            | DownloadError::Incomplete => true,
+            // HTTP 429/5xx 是限流/临时故障，同样只降权。
+            DownloadError::Http { status, .. } => {
+                matches!(status, 408 | 429 | 500 | 502 | 503 | 504)
+            }
             _ => false,
         }
     }
@@ -167,10 +243,11 @@ pub fn classify_source_failure(error: &DownloadError) -> SourceFailure {
         DownloadError::SegmentOverflow | DownloadError::SegmentShort { .. } => {
             SourceFailure::RangeNotSupported
         }
-        // 停滞（分片/单流空闲超时）。
-        DownloadError::Stalled { .. } | DownloadError::SegmentStalled { .. } => {
-            SourceFailure::SlowLink
-        }
+        // 停滞（分片/单流空闲超时）、慢速线路。
+        DownloadError::Stalled { .. }
+        | DownloadError::SegmentStalled { .. }
+        | DownloadError::SegmentDeadline { .. }
+        | DownloadError::SlowLine { .. } => SourceFailure::SlowLink,
         // reqwest 传输层：超时按慢线路处理，其余 Unknown（与旧分类一致）。
         DownloadError::Transport { source, .. }
         | DownloadError::StreamInterrupted { source, .. }
@@ -239,6 +316,11 @@ pub fn classify_source_failure_str(error: &str) -> SourceFailure {
 }
 
 /// PCL2 `SourceFail`'s "disable this source" decision.
+///
+/// 与 PCL2 的差异（有意）：`SlowLink` 属于线路质量问题，**永远不永久禁用**。
+/// PCL2 对慢速源也只换不封，因为慢速往往是瞬时拥塞；封掉它会让后续文件
+/// 全部压到剩下的源上，反而更慢。真正不可修复的（不支持 Range、404、磁盘满）
+/// 才封。
 pub fn should_disable_source(
     failure: SourceFailure,
     fail_count: u32,
@@ -264,8 +346,14 @@ pub fn should_disable_source(
             return true;
         }
     }
+    // 慢速线路：只降权，不封。
+    if failure == SourceFailure::SlowLink {
+        return false;
+    }
     let threshold = thread_limit.clamp(5, 30);
-    (fail_count >= threshold && downloaded < 1) || fail_count > thread_limit + 2
+    // `thread_limit` 默认可能是 u32::MAX（无限），直接 +2 会溢出。
+    let ceiling = thread_limit.saturating_add(2);
+    (fail_count >= threshold && downloaded < 1) || fail_count > ceiling
 }
 
 /// Render an error together with its full source chain.
@@ -303,7 +391,10 @@ mod tests {
             url: "https://a".into(),
             status: 416,
         };
-        assert_eq!(classify_source_failure(&http_416), SourceFailure::RangeNotSupported);
+        assert_eq!(
+            classify_source_failure(&http_416),
+            SourceFailure::RangeNotSupported
+        );
         let segment_http_404 = DownloadError::SegmentHttp {
             url: "https://a".into(),
             status: 404,
@@ -322,12 +413,18 @@ mod tests {
             url: "https://a".into(),
             status: 404,
         };
-        assert_eq!(classify_source_failure(&not_found), SourceFailure::Http(404));
+        assert_eq!(
+            classify_source_failure(&not_found),
+            SourceFailure::Http(404)
+        );
         let other_status = DownloadError::Http {
             url: "https://a".into(),
             status: 418,
         };
-        assert_eq!(classify_source_failure(&other_status), SourceFailure::Unknown);
+        assert_eq!(
+            classify_source_failure(&other_status),
+            SourceFailure::Unknown
+        );
     }
 
     #[test]
@@ -340,7 +437,9 @@ mod tests {
         assert!(!proxy_retry_worthwhile(&build(404)));
         assert!(!proxy_retry_worthwhile(&build(403)));
         assert!(!proxy_retry_worthwhile(&build(416)));
-        assert!(!proxy_retry_worthwhile(&DownloadError::Verify("SHA-1 不匹配".into())));
+        assert!(!proxy_retry_worthwhile(&DownloadError::Verify(
+            "SHA-1 不匹配".into()
+        )));
         // 其他 HTTP 状态码旧实现同样不换代理（文案不命中任何连接层提示）。
         assert!(!proxy_retry_worthwhile(&build(500)));
         assert!(!proxy_retry_worthwhile(&build(429)));
@@ -372,13 +471,22 @@ mod tests {
             classify_source_failure_str("下载失败: HTTP 404"),
             SourceFailure::Http(404)
         );
-        assert_eq!(classify_source_failure_str("HTTP 429"), SourceFailure::Http(429));
-        assert_eq!(classify_source_failure_str("空间不足"), SourceFailure::DiskFull);
+        assert_eq!(
+            classify_source_failure_str("HTTP 429"),
+            SourceFailure::Http(429)
+        );
+        assert_eq!(
+            classify_source_failure_str("空间不足"),
+            SourceFailure::DiskFull
+        );
         assert_eq!(
             classify_source_failure_str("分片 30 秒没有收到数据"),
             SourceFailure::SlowLink
         );
-        assert_eq!(classify_source_failure_str("unexpected"), SourceFailure::Unknown);
+        assert_eq!(
+            classify_source_failure_str("unexpected"),
+            SourceFailure::Unknown
+        );
     }
 
     #[test]
@@ -427,6 +535,55 @@ mod tests {
     }
 
     #[test]
+    fn slow_lines_are_demoted_but_never_banned() {
+        // 慢速线路无论失败多少次都不封源：它只是"现在不好"，换到后面
+        // 继续看，封掉会让后续文件全压到更慢的源上。
+        assert!(!should_disable_source(
+            SourceFailure::SlowLink,
+            99,
+            0,
+            8,
+            false,
+            false
+        ));
+        assert!(!should_disable_source(
+            SourceFailure::SlowLink,
+            99,
+            5_000_000,
+            8,
+            false,
+            false
+        ));
+    }
+
+    #[test]
+    fn line_quality_errors_are_distinguished_from_file_errors() {
+        assert!(
+            DownloadError::SlowLine {
+                url: "https://a".into(),
+                rate: 1_000,
+                floor: 30_000,
+            }
+            .is_line_quality()
+        );
+        assert!(
+            DownloadError::Http {
+                url: "https://a".into(),
+                status: 503,
+            }
+            .is_line_quality()
+        );
+        assert!(
+            !DownloadError::Http {
+                url: "https://a".into(),
+                status: 404,
+            }
+            .is_line_quality()
+        );
+        assert!(!DownloadError::Verify("SHA-1 不匹配".into()).is_line_quality());
+    }
+
+    #[test]
     fn display_strings_match_the_legacy_messages_byte_for_byte() {
         let cases: Vec<(DownloadError, &str)> = vec![
             (
@@ -443,10 +600,7 @@ mod tests {
                 },
                 "分片长度不完整: 期望 100, 实际 10",
             ),
-            (
-                DownloadError::SegmentOverflow,
-                "分片返回字节超出范围",
-            ),
+            (DownloadError::SegmentOverflow, "分片返回字节超出范围"),
             (
                 DownloadError::Stalled {
                     url: "https://a".into(),
@@ -462,7 +616,10 @@ mod tests {
                 "服务器未返回分片数据 (https://a): HTTP 403",
             ),
             (DownloadError::Incomplete, "下载未完成，可以继续下载"),
-            (DownloadError::Verify("文件校验失败 x.jar: SHA-1 不匹配".into()), "文件校验失败 x.jar: SHA-1 不匹配"),
+            (
+                DownloadError::Verify("文件校验失败 x.jar: SHA-1 不匹配".into()),
+                "文件校验失败 x.jar: SHA-1 不匹配",
+            ),
         ];
         for (error, expected) in cases {
             assert_eq!(error.to_string(), expected, "error={error:?}");

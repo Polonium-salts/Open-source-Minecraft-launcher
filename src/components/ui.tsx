@@ -380,12 +380,12 @@ export function StatusDot({
     <span
       aria-hidden="true"
       className={cn(
-        "inline-block size-1.5 shrink-0 rounded-full",
-        tone === "online" && "bg-primary shadow-[0_0_0_3px] shadow-primary/10",
-        tone === "warn" && "bg-gold shadow-[0_0_0_3px] shadow-gold/10",
-        tone === "pending" && "animate-pulse bg-gold",
+        "status status-xs inline-block size-1.5 shrink-0 rounded-full",
+        tone === "online" && "status-primary bg-primary shadow-[0_0_0_3px] shadow-primary/10",
+        tone === "warn" && "status-warning bg-gold shadow-[0_0_0_3px] shadow-gold/10",
+        tone === "pending" && "status-warning animate-pulse bg-gold",
         tone === "muted" && "bg-muted-foreground/50",
-        tone === "live" && "bg-diamond shadow-[0_0_0_3px] shadow-diamond/10",
+        tone === "live" && "status-info bg-diamond shadow-[0_0_0_3px] shadow-diamond/10",
         animated && "animate-pulse",
         className,
       )}

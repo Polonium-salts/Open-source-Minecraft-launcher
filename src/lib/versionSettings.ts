@@ -1,4 +1,4 @@
-import type { LauncherSettings } from "./types";
+import type { LauncherSettings } from "./types.ts";
 
 export type VersionLaunchSettings = Pick<
   LauncherSettings,

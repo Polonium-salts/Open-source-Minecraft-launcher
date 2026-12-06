@@ -1,4 +1,4 @@
-import type { EasyTierPublicServer, LocalIpv6Address, MultiplayerConfig, MultiplayerHost } from "./types";
+import type { EasyTierPublicServer, LocalIpv4Address, LocalIpv6Address, MultiplayerConfig, MultiplayerHost } from "./types";
 
 const CONFIG_KEY = "cobble.multiplayer.config.v1";
 const HOSTS_KEY = "cobble.multiplayer.hosts.v1";
@@ -777,8 +777,11 @@ export function normalizeMultiplayerConfig(raw: unknown): MultiplayerConfig {
       : [DEFAULT_PUBLIC_SERVER];
   // 纯 P2P 房主可以没有任何 seed 节点，等待访客回执后再加；
   // 不能在这里回落到公益节点，否则会悄悄重连第三方中继。
-  // 旧配置里残留的共享节点也必须丢掉：纯 P2P 只接受 IPv6 入口。
-  const p2pPeers = peers.filter((peer) => Boolean(ipv6FromPeer(peer)));
+  // 旧配置里残留的共享节点也必须丢掉：混合 P2P 只接受公网 IP 入口。
+  const p2pPeers = peers.filter((peer) => {
+    const parsed = parseServerUri(peer);
+    return Boolean(parsed && isPublicAddress(parsed.host));
+  });
   const finalPeers = p2pOnly ? p2pPeers : peers.length > 0 ? peers : relayNodes;
   const publicServer = p2pOnly
     ? ""
@@ -1076,7 +1079,8 @@ export function parseShareCode(text: string): ShareInfo | null {
   // 两者合并去重后才能还原房主的真实网络位置，跨中继也不会漏掉交汇节点。
   const declaredRelayNodes = uniqueRelayNodes(params.getAll("r"));
   const parsedPeer = peerParam ? parseServerUri(peerParam) : null;
-  if (p2p && (!parsedPeer || !ipv6FromPeer(parsedPeer.full))) return null;
+  // 混合 P2P：分享码必须带公网 IP 字面量入口（IPv4 或 IPv6 均可）。
+  if (p2p && (!parsedPeer || !isPublicAddress(parsedPeer.host))) return null;
   const server = peerParam ? normalizeRelayNode(peerParam) : null;
   const hostRelayNodes = p2p
     ? []
@@ -1109,26 +1113,52 @@ export function parseShareCode(text: string): ShareInfo | null {
   };
 }
 
-/** 访客把本机公网 IPv6 入口回传给房主，房主再加进 EasyTier。 */
+/** 访客把本机公网入口回传给房主，房主再加进 EasyTier。 */
 export interface PeerReceipt {
   networkName: string;
-  /** 访客的 EasyTier 入口，例如 `udp://[240e:…]:11010`。 */
+  /** 访客的 EasyTier 入口，例如 `udp://[240e:…]:11010` 或 `tcp://1.2.3.4:11010`。 */
   peer: string;
 }
 
+/** 混合 P2P 的公网地址条目：IPv6 或 IPv4，都带 `global` 标记。 */
+export type PublicAddress = LocalIpv6Address | LocalIpv4Address;
+
+/** 是否是公网地址字面量（IPv6 全球单播或公网 IPv4）。 */
+export function isPublicAddress(address: string): boolean {
+  if (isIpv6Literal(address)) {
+    // 只接受 2000::/3 全球单播，排除 fd00::/8 ULA 与 fe80::/10 链路本地。
+    const first = address.split(":")[0] ?? "";
+    const value = parseInt(first, 16);
+    return Number.isFinite(value) && (value & 0xe000) === 0x2000;
+  }
+  if (isIpv4Literal(address)) {
+    const parts = address.split(".").map(Number);
+    const [a, b] = parts;
+    if (a === 0 || a === 10 || a === 127 || a >= 224 || a === 255) return false;
+    if (a === 172 && b >= 16 && b <= 31) return false;
+    if (a === 192 && b === 168) return false;
+    if (a === 169 && b === 254) return false;
+    if (a === 100 && b >= 64 && b <= 127) return false;
+    return true;
+  }
+  return false;
+}
+
+/**
+ * 访客生成回执码：把本机公网 IPv4 或 IPv6 入口交给房主。
+ * 优先用户显式选择的地址，其次是稳定地址（IPv4 无临时概念，IPv6 排除临时地址）。
+ */
 export function buildPeerReceipt(
   config: MultiplayerConfig,
-  addresses?: LocalIpv6Address[],
+  addresses?: PublicAddress[],
   preferredAddress = "",
 ): string {
-  // 优先用户显式选择的地址，其次稳定地址；临时地址会轮换，不适合发给房主。
+  const publicAddresses = (addresses ?? []).filter((item) => item.global);
   const address =
-    addresses?.find(
-      (item) => item.global && item.address === preferredAddress.trim(),
-    ) ??
-    addresses?.find((item) => item.global && !item.temporary) ??
-    addresses?.find((item) => item.global);
-  if (!address || !isIpv6Literal(address.address)) return "";
+    publicAddresses.find((item) => item.address === preferredAddress.trim()) ??
+    publicAddresses.find((item) => !("temporary" in item && item.temporary)) ??
+    publicAddresses[0];
+  if (!address || !isPublicAddress(address.address)) return "";
   const peer = peerFromAddress(address.address, config.listenPort);
   if (!peer) return "";
   const params = new URLSearchParams();
@@ -1152,7 +1182,8 @@ export function parsePeerReceipt(text: string): PeerReceipt | null {
   const peerParam = (url.searchParams.get("peer") ?? "").trim();
   if (!networkName || !peerParam) return null;
   const peer = parseServerUri(peerParam);
-  if (!peer || !isIpv6Literal(peer.host)) return null;
+  // 混合 P2P：回执码必须带公网 IP 字面量（IPv4 或 IPv6），域名不算。
+  if (!peer || !isPublicAddress(peer.host)) return null;
   return { networkName, peer: peer.full };
 }
 
@@ -1239,6 +1270,16 @@ export function parseDirectEntry(
 /** 兼容旧调用名；直连入口现在也接受 IPv4 和域名。 */
 export const parseIpv6Entry = parseDirectEntry;
 export type Ipv6Entry = DirectEntry;
+
+/**
+ * 从 EasyTier 入口里取出主机地址（IPv4 或 IPv6 都支持）。
+ * 用于 UI 判断当前选中的直连地址；不支持域名（返回 null）。
+ */
+export function addressFromPeer(peer: string): string | null {
+  const parsed = parseServerUri(peer);
+  if (!parsed) return null;
+  return isPublicAddress(parsed.host) ? parsed.host : null;
+}
 
 /** 从 `tcp://[IPv6]:11010`、`[IPv6]:11010` 或裸 IPv6 里取出主机。 */
 export function ipv6FromPeer(peer: string): string | null {

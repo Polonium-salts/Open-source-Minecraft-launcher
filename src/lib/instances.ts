@@ -1,5 +1,5 @@
-import { invoke, isDesktop } from "./desktop";
-import type { UPath } from "./paths";
+import { invoke, isDesktop } from "./desktop.ts";
+import type { UPath } from "./paths.ts";
 
 export type ModLoaderType = "vanilla" | "forge" | "fabric" | "quilt" | "neoforge";
 

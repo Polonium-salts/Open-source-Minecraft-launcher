@@ -12,13 +12,13 @@
  * while expressing it with PCL2's names and data structures. `searchContent`
  * arguments and `SearchContentResult` are unchanged.
  */
-import { getLoaderName, PAGE_SIZE, type CatalogCategory } from "./resource-catalog";
-import { dedupeResults } from "./resource-project";
+import { getLoaderName, PAGE_SIZE, type CatalogCategory } from "./resource-catalog.ts";
+import { dedupeResults } from "./resource-project.ts";
 import type {
   ContentHit,
   ContentProjectType,
   SearchContentResult,
-} from "./types";
+} from "./types.ts";
 
 /** PCL2 `ResourceSearcher.RESULT_PAGE_SIZE` (kept at the launcher's 20). */
 export const RESULT_PAGE_SIZE = PAGE_SIZE;

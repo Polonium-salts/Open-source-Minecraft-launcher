@@ -1,7 +1,7 @@
-import type { BackgroundType, HomePageMode, LauncherSettings } from "./types";
-import { DEFAULT_PUBLIC_SERVER } from "./multiplayer";
-import { invoke, isDesktop } from "./desktop";
-import { normalizeUPath } from "./paths";
+import type { BackgroundType, HomePageMode, LauncherSettings } from "./types.ts";
+import { DEFAULT_PUBLIC_SERVER } from "./multiplayer.ts";
+import { invoke, isDesktop } from "./desktop.ts";
+import { normalizeUPath } from "./paths.ts";
 
 const STORAGE_KEY = "cobble.settings.v1";
 
@@ -32,8 +32,11 @@ const LEGACY_ACCENTS: Record<string, string> = {
 
 function resolveAccentColor(parsed: Record<string, unknown>): string {
   const legacy = typeof parsed.themeColor === "string" ? LEGACY_ACCENTS[parsed.themeColor] : undefined;
-  if (legacy) return legacy;
+  if (legacy && legacy.toLowerCase() !== "#9bdd6b") return legacy;
   const custom = typeof parsed.customThemeColor === "string" ? parsed.customThemeColor.trim() : "";
+  if (!custom || custom.toLowerCase() === "#9bdd6b") {
+    return defaultSettings.customThemeColor;
+  }
   return /^#[0-9a-fA-F]{6}$/.test(custom) ? custom : defaultSettings.customThemeColor;
 }
 
@@ -71,7 +74,7 @@ export const defaultSettings: LauncherSettings = {
   processPriority: "above_normal",
   windowSize: "default",
   autoSelectVersion: true,
-  customThemeColor: "#9bdd6b",
+  customThemeColor: "",
   themeMode: "dark",
   backgroundType: "default",
   customBackgroundPath: "",

@@ -1,4 +1,4 @@
-import { translateSearchQuery } from "./search-i18n";
+import { translateSearchQuery } from "./search-i18n.ts";
 import type {
   AppUpdateInfo,
   AppUpdateProgress,
@@ -31,7 +31,7 @@ import type {
   SystemInfo,
   VersionLoadersCatalog,
   VersionManifest,
-} from "./types";
+} from "./types.ts";
 
 export interface DemoEventMap {
   "install:progress": InstallProgress;

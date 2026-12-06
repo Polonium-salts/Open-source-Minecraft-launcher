@@ -1,201 +1,255 @@
-import * as React from "react"
-import { cn } from "cn"
-import { CheckIcon, ChevronRightIcon } from "lucide-react"
-import { ContextMenu as ContextMenuPrimitive } from "radix-ui"
+import * as React from "react";
+import { createPortal } from "react-dom";
+import { cn } from "cn";
+import { SlotClone, mergeRefs } from "./slot";
+import {
+  MENU_SURFACE_CLASSES,
+  MenuCheckboxItemBase,
+  MenuControllerContext,
+  MenuGroup,
+  MenuItemBase,
+  MenuLabel,
+  MenuSeparator,
+  MenuShortcut,
+  MenuSubBase,
+  MenuSubContentBase,
+  MenuSubTriggerBase,
+  clampFloatingPoint,
+  useDismissFloatingMenu,
+} from "./menu-primitives";
 
-function ContextMenu({
-  ...props
-}: React.ComponentProps<typeof ContextMenuPrimitive.Root>) {
-  return <ContextMenuPrimitive.Root data-slot="context-menu" {...props} />
+const GLOBAL_CONTEXT_MENU_EVENT = "osml-context-menu-open";
+
+interface ContextMenuPoint {
+  x: number;
+  y: number;
 }
 
-function ContextMenuPortal({
-  ...props
-}: React.ComponentProps<typeof ContextMenuPrimitive.Portal>) {
+interface ContextMenuContextValue {
+  id: string;
+  open: boolean;
+  point: ContextMenuPoint;
+  openAt: (point: ContextMenuPoint) => void;
+  close: () => void;
+}
+
+const ContextMenuContext = React.createContext<ContextMenuContextValue | null>(null);
+
+function ContextMenu({
+  onOpenChange,
+  children,
+}: {
+  onOpenChange?: (open: boolean) => void;
+  children?: React.ReactNode;
+}) {
+  const id = React.useId();
+  const [open, setOpen] = React.useState(false);
+  const [point, setPoint] = React.useState<ContextMenuPoint>({ x: 0, y: 0 });
+
+  const openAt = React.useCallback(
+    (nextPoint: ContextMenuPoint) => {
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent(GLOBAL_CONTEXT_MENU_EVENT, { detail: id }));
+      }
+      setPoint(nextPoint);
+      setOpen(true);
+      onOpenChange?.(true);
+    },
+    [id, onOpenChange],
+  );
+
+  const close = React.useCallback(() => {
+    setOpen(false);
+    onOpenChange?.(false);
+  }, [onOpenChange]);
+
+  React.useEffect(() => {
+    if (!open || typeof window === "undefined") return;
+    const onOtherOpen = (event: Event) => {
+      const detail = (event as CustomEvent<string>).detail;
+      if (detail !== id) {
+        setOpen(false);
+        onOpenChange?.(false);
+      }
+    };
+    window.addEventListener(GLOBAL_CONTEXT_MENU_EVENT, onOtherOpen);
+    return () => window.removeEventListener(GLOBAL_CONTEXT_MENU_EVENT, onOtherOpen);
+  }, [id, onOpenChange, open]);
+
+  const ctxValue = React.useMemo<ContextMenuContextValue>(
+    () => ({ id, open, point, openAt, close }),
+    [close, id, open, openAt, point],
+  );
+
+  const controllerValue = React.useMemo(() => ({ close }), [close]);
+
   return (
-    <ContextMenuPrimitive.Portal data-slot="context-menu-portal" {...props} />
-  )
+    <ContextMenuContext.Provider value={ctxValue}>
+      <MenuControllerContext.Provider value={controllerValue}>
+        {children}
+      </MenuControllerContext.Provider>
+    </ContextMenuContext.Provider>
+  );
+}
+
+function ContextMenuPortal({ children }: { children?: React.ReactNode }) {
+  return <>{children}</>;
 }
 
 function ContextMenuTrigger({
+  asChild = false,
+  disabled,
+  children,
   ...props
-}: React.ComponentProps<typeof ContextMenuPrimitive.Trigger>) {
+}: React.ComponentProps<"span"> & {
+  asChild?: boolean;
+  disabled?: boolean;
+}) {
+  const ctx = React.useContext(ContextMenuContext);
+  const triggerElRef = React.useRef<HTMLElement | null>(null);
+
+  // Listen directly on the DOM node so both real right-clicks and synthetic
+  // `anchor.dispatchEvent(new MouseEvent("contextmenu", ...))` work reliably.
+  React.useEffect(() => {
+    const el = triggerElRef.current;
+    if (!el || disabled) return;
+
+    const handleNativeContextMenu = (event: MouseEvent) => {
+      event.preventDefault();
+      let x = event.clientX;
+      let y = event.clientY;
+      if (x === 0 && y === 0) {
+        const rect = el.getBoundingClientRect();
+        x = rect.left;
+        y = rect.top;
+      }
+      ctx?.openAt({ x, y });
+    };
+
+    el.addEventListener("contextmenu", handleNativeContextMenu);
+    return () => el.removeEventListener("contextmenu", handleNativeContextMenu);
+  }, [ctx, disabled]);
+
+  if (asChild) {
+    return (
+      <SlotClone
+        ref={triggerElRef}
+        data-slot="context-menu-trigger"
+        data-state={ctx?.open ? "open" : "closed"}
+        {...(props as React.HTMLAttributes<HTMLElement>)}
+      >
+        {children}
+      </SlotClone>
+    );
+  }
+
   return (
-    <ContextMenuPrimitive.Trigger
+    <span
+      ref={mergeRefs(triggerElRef as React.Ref<HTMLSpanElement>)}
       data-slot="context-menu-trigger"
+      data-state={ctx?.open ? "open" : "closed"}
       {...props}
-    />
-  )
+    >
+      {children}
+    </span>
+  );
 }
 
 function ContextMenuContent({
   className,
-  ...props
-}: React.ComponentProps<typeof ContextMenuPrimitive.Content>) {
-  return (
-    <ContextMenuPrimitive.Portal>
-      <ContextMenuPrimitive.Content
-        data-slot="context-menu-content"
-        className={cn(
-          "z-50 max-h-(--radix-context-menu-content-available-height) min-w-[8rem] origin-(--radix-context-menu-content-transform-origin) overflow-x-hidden overflow-y-auto rounded-md border bg-popover p-1 text-popover-foreground shadow-md data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95",
-          className
-        )}
-        {...props}
-      />
-    </ContextMenuPrimitive.Portal>
-  )
-}
-
-function ContextMenuGroup({
-  ...props
-}: React.ComponentProps<typeof ContextMenuPrimitive.Group>) {
-  return (
-    <ContextMenuPrimitive.Group data-slot="context-menu-group" {...props} />
-  )
-}
-
-function ContextMenuItem({
-  className,
-  inset,
-  variant = "default",
-  ...props
-}: React.ComponentProps<typeof ContextMenuPrimitive.Item> & {
-  inset?: boolean
-  variant?: "default" | "destructive"
-}) {
-  return (
-    <ContextMenuPrimitive.Item
-      data-slot="context-menu-item"
-      data-inset={inset}
-      data-variant={variant}
-      className={cn(
-        "relative flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 text-sm outline-hidden select-none focus:bg-accent focus:text-accent-foreground data-[disabled]:pointer-events-none data-[disabled]:opacity-75 data-[inset]:pl-8 data-[variant=destructive]:text-destructive data-[variant=destructive]:focus:bg-destructive/10 data-[variant=destructive]:focus:text-destructive dark:data-[variant=destructive]:focus:bg-destructive/20 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 [&_svg:not([class*='text-'])]:text-muted-foreground data-[variant=destructive]:*:[svg]:text-destructive!",
-        className
-      )}
-      {...props}
-    />
-  )
-}
-
-function ContextMenuCheckboxItem({
-  className,
-  children,
-  checked,
-  ...props
-}: React.ComponentProps<typeof ContextMenuPrimitive.CheckboxItem>) {
-  return (
-    <ContextMenuPrimitive.CheckboxItem
-      data-slot="context-menu-checkbox-item"
-      className={cn(
-        "relative flex cursor-default items-center gap-2 rounded-sm py-1.5 pr-2 pl-8 text-sm outline-hidden select-none focus:bg-accent focus:text-accent-foreground data-[disabled]:pointer-events-none data-[disabled]:opacity-75 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
-        className
-      )}
-      checked={checked}
-      {...props}
-    >
-      <span className="pointer-events-none absolute left-2 flex size-3.5 items-center justify-center">
-        <ContextMenuPrimitive.ItemIndicator>
-          <CheckIcon className="size-4" />
-        </ContextMenuPrimitive.ItemIndicator>
-      </span>
-      {children}
-    </ContextMenuPrimitive.CheckboxItem>
-  )
-}
-
-function ContextMenuLabel({
-  className,
-  inset,
-  ...props
-}: React.ComponentProps<typeof ContextMenuPrimitive.Label> & {
-  inset?: boolean
-}) {
-  return (
-    <ContextMenuPrimitive.Label
-      data-slot="context-menu-label"
-      data-inset={inset}
-      className={cn(
-        "px-2 py-1.5 text-sm font-medium data-[inset]:pl-8",
-        className
-      )}
-      {...props}
-    />
-  )
-}
-
-function ContextMenuSeparator({
-  className,
-  ...props
-}: React.ComponentProps<typeof ContextMenuPrimitive.Separator>) {
-  return (
-    <ContextMenuPrimitive.Separator
-      data-slot="context-menu-separator"
-      className={cn("-mx-1 my-1 h-px bg-border", className)}
-      {...props}
-    />
-  )
-}
-
-function ContextMenuShortcut({
-  className,
-  ...props
-}: React.ComponentProps<"span">) {
-  return (
-    <span
-      data-slot="context-menu-shortcut"
-      className={cn(
-        "ml-auto text-xs tracking-widest text-muted-foreground",
-        className
-      )}
-      {...props}
-    />
-  )
-}
-
-function ContextMenuSub({
-  ...props
-}: React.ComponentProps<typeof ContextMenuPrimitive.Sub>) {
-  return <ContextMenuPrimitive.Sub data-slot="context-menu-sub" {...props} />
-}
-
-function ContextMenuSubTrigger({
-  className,
-  inset,
+  style,
   children,
   ...props
-}: React.ComponentProps<typeof ContextMenuPrimitive.SubTrigger> & {
-  inset?: boolean
-}) {
-  return (
-    <ContextMenuPrimitive.SubTrigger
-      data-slot="context-menu-sub-trigger"
-      data-inset={inset}
-      className={cn(
-        "flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 text-sm outline-hidden select-none focus:bg-accent focus:text-accent-foreground data-[inset]:pl-8 data-[state=open]:bg-accent data-[state=open]:text-accent-foreground [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 [&_svg:not([class*='text-'])]:text-muted-foreground",
-        className
-      )}
+}: React.ComponentProps<"div">) {
+  const ctx = React.useContext(ContextMenuContext);
+  const contentRef = React.useRef<HTMLDivElement | null>(null);
+  const [coords, setCoords] = React.useState<{ left: number; top: number }>({
+    left: -9999,
+    top: -9999,
+  });
+
+  const closeMenu = React.useCallback(() => ctx?.close(), [ctx]);
+  const dismissRefs = React.useMemo(
+    () => [contentRef as React.RefObject<HTMLElement | null>],
+    [],
+  );
+  useDismissFloatingMenu(Boolean(ctx?.open), closeMenu, dismissRefs);
+
+  React.useLayoutEffect(() => {
+    if (!ctx?.open) return;
+    const contentEl = contentRef.current;
+    if (!contentEl) return;
+    const rect = contentEl.getBoundingClientRect();
+    setCoords(clampFloatingPoint(ctx.point.x, ctx.point.y, rect.width, rect.height));
+  }, [ctx?.open, ctx?.point]);
+
+  if (!ctx?.open || typeof document === "undefined") {
+    return null;
+  }
+
+  return createPortal(
+    <div
+      ref={contentRef}
+      role="menu"
+      data-slot="context-menu-content"
+      data-floating-menu=""
+      data-state="open"
+      style={{
+        position: "fixed",
+        left: coords.left,
+        top: coords.top,
+        maxHeight: "calc(100vh - 16px)",
+        ...style,
+      }}
+      className={cn(MENU_SURFACE_CLASSES, "fixed", className)}
       {...props}
     >
       {children}
-      <ChevronRightIcon className="ml-auto size-4" />
-    </ContextMenuPrimitive.SubTrigger>
-  )
+    </div>,
+    document.body,
+  );
 }
 
-function ContextMenuSubContent({
-  className,
-  ...props
-}: React.ComponentProps<typeof ContextMenuPrimitive.SubContent>) {
-  return (
-    <ContextMenuPrimitive.SubContent
-      data-slot="context-menu-sub-content"
-      className={cn(
-        "z-50 min-w-[8rem] origin-(--radix-context-menu-content-transform-origin) overflow-hidden rounded-md border bg-popover p-1 text-popover-foreground shadow-lg data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95",
-        className
-      )}
-      {...props}
-    />
-  )
+function ContextMenuGroup(props: React.ComponentProps<"div">) {
+  return <MenuGroup data-slot="context-menu-group" {...props} />;
+}
+
+function ContextMenuItem(props: React.ComponentProps<typeof MenuItemBase>) {
+  return <MenuItemBase data-slot="context-menu-item" {...props} />;
+}
+
+function ContextMenuCheckboxItem(
+  props: React.ComponentProps<typeof MenuCheckboxItemBase>,
+) {
+  return <MenuCheckboxItemBase data-slot="context-menu-checkbox-item" {...props} />;
+}
+
+function ContextMenuLabel(props: React.ComponentProps<typeof MenuLabel>) {
+  return <MenuLabel data-slot="context-menu-label" {...props} />;
+}
+
+function ContextMenuSeparator(props: React.ComponentProps<typeof MenuSeparator>) {
+  return <MenuSeparator data-slot="context-menu-separator" {...props} />;
+}
+
+function ContextMenuShortcut(props: React.ComponentProps<typeof MenuShortcut>) {
+  return <MenuShortcut data-slot="context-menu-shortcut" {...props} />;
+}
+
+function ContextMenuSub(props: React.ComponentProps<typeof MenuSubBase>) {
+  return <MenuSubBase {...props} />;
+}
+
+function ContextMenuSubTrigger(
+  props: React.ComponentProps<typeof MenuSubTriggerBase>,
+) {
+  return <MenuSubTriggerBase data-slot="context-menu-sub-trigger" {...props} />;
+}
+
+function ContextMenuSubContent(
+  props: React.ComponentProps<typeof MenuSubContentBase>,
+) {
+  return <MenuSubContentBase data-slot="context-menu-sub-content" {...props} />;
 }
 
 export {
@@ -212,4 +266,4 @@ export {
   ContextMenuSub,
   ContextMenuSubTrigger,
   ContextMenuSubContent,
-}
+};

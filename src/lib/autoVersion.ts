@@ -1,4 +1,4 @@
-import type { InstalledVersion, VersionManifest } from "./types";
+import type { InstalledVersion, VersionManifest } from "./types.ts";
 
 /**
  * The launcher used to take `installed[0]`, which is whatever order the

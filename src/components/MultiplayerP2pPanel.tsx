@@ -11,17 +11,17 @@ import { cn } from "cn";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { getLocalIpv6Addresses } from "../lib/backend";
+import { getLocalIpv4Addresses, getLocalIpv6Addresses } from "../lib/backend";
 import {
+  addressFromPeer,
   buildPeerReceipt,
-  ipv6FromPeer,
   isPureP2p,
   isSameRoom,
   parsePeerReceipt,
   peerFromAddress,
+  type PublicAddress,
 } from "../lib/multiplayer";
 import type {
-  LocalIpv6Address,
   MultiplayerConfig,
   MultiplayerStatus,
 } from "../lib/types";
@@ -59,7 +59,7 @@ function P2pPanelBody({
   onAddPeer,
   onNotify,
 }: MultiplayerP2pPanelProps) {
-  const [addresses, setAddresses] = useState<LocalIpv6Address[]>([]);
+  const [addresses, setAddresses] = useState<PublicAddress[]>([]);
   const [receiptAddress, setReceiptAddress] = useState("");
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -70,15 +70,21 @@ function P2pPanelBody({
   useEffect(() => {
     let alive = true;
     setLoading(true);
-    getLocalIpv6Addresses()
-      .then((list) => {
+    // IPv4/IPv6 混合：两边公网地址合并，v6 在前（直连质量更好），v4 兜底。
+    Promise.all([getLocalIpv6Addresses(), getLocalIpv4Addresses()])
+      .then(([v6, v4]) => {
         if (!alive) return;
-        const global = list.filter((item) => item.global);
-        setAddresses(global);
+        const globalV6 = v6.filter((item) => item.global);
+        const globalV4 = v4.filter((item) => item.global);
+        const merged: PublicAddress[] = [
+          ...globalV6.sort((a, b) => Number(a.temporary) - Number(b.temporary)),
+          ...globalV4,
+        ];
+        setAddresses(merged);
         setReceiptAddress((current) =>
-          global.some((item) => item.address === current)
+          merged.some((item) => item.address === current)
             ? current
-            : global.find((item) => !item.temporary)?.address ?? global[0]?.address ?? "",
+            : merged[0]?.address ?? "",
         );
         setLoadError(null);
       })
@@ -95,18 +101,22 @@ function P2pPanelBody({
 
   const preferred =
     addresses.find((item) => item.address === receiptAddress) ??
-    addresses.find((item) => !item.temporary) ??
+    addresses.find((item) => !("temporary" in item && item.temporary)) ??
     addresses[0] ??
     null;
   const ownAddress = preferred?.address ?? "";
-  const selectedAddress = ipv6FromPeer(config.hostEntry) ?? ownAddress;
+  // hostEntry 可能是 v4 或 v6 入口，用统一解析取出主机地址。
+  const selectedAddress = addressFromPeer(config.hostEntry) ?? ownAddress;
   const ownEndpoint = selectedAddress
     ? peerFromAddress(selectedAddress, config.listenPort)
     : "";
   const displayOwnAddress = isGuest ? ownAddress : selectedAddress || ownAddress;
-  const displayTemporary = addresses.find(
+  const displayEntry = addresses.find(
     (item) => item.address === displayOwnAddress,
-  )?.temporary;
+  );
+  const displayTemporary = displayEntry && "temporary" in displayEntry
+    ? displayEntry.temporary
+    : false;
   const hostEndpoint = isGuest ? config.hostEntry : ownEndpoint;
   const receipt = isGuest
     ? buildPeerReceipt(config, addresses, receiptAddress)
@@ -137,7 +147,7 @@ function P2pPanelBody({
 
   return (
     <Panel
-      title="纯 IPv6 P2P 直连"
+      title="IPv4/IPv6 P2P 直连"
       icon={<Globe className="size-3.5 text-primary" />}
       action={
         <Badge
@@ -152,14 +162,14 @@ function P2pPanelBody({
       <div className="grid gap-4 min-[980px]:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
         <div className="min-w-0 space-y-2">
           <div className="flex items-center justify-between gap-2">
-            <FieldLabel>{isGuest ? "房主 IPv6 入口" : "本机 IPv6 入口"}</FieldLabel>
+            <FieldLabel>{isGuest ? "房主直连入口" : "本机直连入口"}</FieldLabel>
             <CopyButton value={hostEndpoint} label="复制入口" onNotify={onNotify} />
           </div>
           <code
             title={hostEndpoint}
             className="block truncate rounded-lg border border-border/60 bg-muted/20 px-2.5 py-2 font-mono text-[10.5px] text-foreground"
           >
-            {hostEndpoint || "等待本机 IPv6 地址…"}
+            {hostEndpoint || "等待本机公网地址…"}
           </code>
 
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[9.5px] text-muted-foreground">
@@ -177,13 +187,13 @@ function P2pPanelBody({
           {loading ? (
             <p className="flex items-center gap-1.5 text-[10px] text-muted-foreground">
               <LoaderCircle className="size-3 animate-spin" />
-              正在读取本机公网 IPv6…
+              正在读取本机公网 IPv4 / IPv6…
             </p>
           ) : loadError ? (
             <p className="text-[10px] leading-4 text-gold">{loadError}</p>
           ) : addresses.length === 0 ? (
             <p className="text-[10px] leading-4 text-gold">
-              没有检测到公网 IPv6。纯 P2P 无法建立，可切换到公益节点模式。
+              没有检测到公网 IPv4 或 IPv6。纯 P2P 无法建立，可切换到公益节点模式。
             </p>
           ) : (
             <p className="truncate font-mono text-[9.5px] text-muted-foreground/70">
@@ -209,7 +219,7 @@ function P2pPanelBody({
                     {addresses.map((item) => (
                       <option key={item.address} value={item.address}>
                         {item.address} · {item.interface}
-                        {item.temporary ? "（临时）" : ""}
+                        {"temporary" in item && item.temporary ? "（临时）" : ""}
                       </option>
                     ))}
                   </select>
@@ -227,11 +237,11 @@ function P2pPanelBody({
                 title={receipt}
                 className="truncate rounded-lg border border-border/60 bg-muted/20 px-2.5 py-2 font-mono text-[10px] text-muted-foreground"
               >
-                {receipt || "没有可用的公网 IPv6 地址，无法生成回执"}
+                {receipt || "没有可用的公网 IPv4/IPv6 地址，无法生成回执"}
               </p>
               <ol className="list-decimal list-inside space-y-1 text-[10px] leading-4 text-muted-foreground">
                 <li>先把上方回执码发给房主；</li>
-                <li>房主在房间的「纯 IPv6 P2P」面板粘贴并登记；</li>
+                <li>房主在房间的「IPv4/IPv6 P2P」面板粘贴并登记；</li>
                 <li>成员列表出现房主后，直连即建立。</li>
               </ol>
               <p
@@ -281,8 +291,8 @@ function P2pPanelBody({
                 <p className="text-[9.5px] leading-4 text-destructive">{receiptError}</p>
               ) : (
                 <p className="text-[9.5px] leading-4 text-muted-foreground">
-                  访客加入后会在自己的房间里生成回执码；登记后房主内核会主动向对方 IPv6
-                  地址发起直连。
+                  访客加入后会在自己的房间里生成回执码；登记后房主内核会主动向对方公网
+                  IPv4 / IPv6 地址发起直连。
                 </p>
               )}
 

@@ -24,10 +24,6 @@ pub(crate) struct ResumeMeta {
 }
 
 impl ResumeMeta {
-    pub fn is_done(&self) -> bool {
-        !self.segments.is_empty() && self.completed.len() >= self.segments.len()
-    }
-
     pub fn missing(&self, index: u32) -> bool {
         !self.completed.contains(&index)
     }
@@ -68,18 +64,18 @@ pub(super) async fn write_resume_meta(part: &Path, meta: &ResumeMeta) -> Result<
     let temp = path.with_extension("meta.tmp");
     let text =
         serde_json::to_string(meta).map_err(|err| DownloadError::MetaSerde(err.to_string()))?;
-    fs::write(&temp, text).await.map_err(|source| {
-        DownloadError::MetaWrite {
+    fs::write(&temp, text)
+        .await
+        .map_err(|source| DownloadError::MetaWrite {
             path: temp.display().to_string(),
             source,
-        }
-    })?;
-    fs::rename(&temp, &path).await.map_err(|source| {
-        DownloadError::MetaWrite {
+        })?;
+    fs::rename(&temp, &path)
+        .await
+        .map_err(|source| DownloadError::MetaWrite {
             path: path.display().to_string(),
             source,
-        }
-    })?;
+        })?;
     Ok(())
 }
 

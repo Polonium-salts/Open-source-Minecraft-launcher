@@ -1,4 +1,4 @@
-import { invoke, isDesktop } from "./desktop";
+import { invoke, isDesktop } from "./desktop.ts";
 
 /** Unified path string always using `/` separators. */
 export type UPath = string;

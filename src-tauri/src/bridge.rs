@@ -567,6 +567,9 @@ async fn dispatch(app: AppHandle, command: &str, args: Value) -> Result<Value, S
         "get_local_ipv6_addresses" => {
             to_value(crate::multiplayer::get_local_ipv6_addresses().await)
         }
+        "get_local_ipv4_addresses" => {
+            to_value(crate::multiplayer::get_local_ipv4_addresses().await)
+        }
         "probe_multiplayer_endpoint" => {
             to_value(crate::multiplayer::probe_multiplayer_endpoint(argument(&args, "peer")?).await)
         }

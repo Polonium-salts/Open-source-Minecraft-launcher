@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::engine::download;
-use super::resume::{resume_meta_path, resume_progress, ResumeMeta};
+use super::resume::{ResumeMeta, resume_meta_path, resume_progress};
 use super::segments::compute_segments;
 use super::types::DownloadRequest;
 use super::verify::part_path;
@@ -196,11 +196,11 @@ async fn segmented_download_reassembles_ranges_in_order() {
     let _ = std::fs::remove_file(&dest);
 
     let size = download(
-            DownloadRequest::new(&server.url, &dest)
-                .size(Some(payload.len() as u64))
-                .threads(4)
-                .sources(vec![server.url.clone()]),
-        )
+        DownloadRequest::new(&server.url, &dest)
+            .size(Some(payload.len() as u64))
+            .threads(4)
+            .sources(vec![server.url.clone()]),
+    )
     .await
     .expect("segmented download should succeed");
 
@@ -217,11 +217,11 @@ async fn falls_back_to_single_stream_without_range_support() {
     let _ = std::fs::remove_file(&dest);
 
     let size = download(
-            DownloadRequest::new(&server.url, &dest)
-                .size(Some(payload.len() as u64))
-                .threads(4)
-                .sources(vec![server.url.clone()]),
-        )
+        DownloadRequest::new(&server.url, &dest)
+            .size(Some(payload.len() as u64))
+            .threads(4)
+            .sources(vec![server.url.clone()]),
+    )
     .await
     .expect("single stream fallback should succeed");
 
@@ -242,11 +242,11 @@ async fn stalled_segments_fall_back_to_single_stream() {
     let size = tokio::time::timeout(
         Duration::from_secs(90),
         download(
-                DownloadRequest::new(&server.url, &dest)
-                    .size(Some(payload.len() as u64))
-                    .threads(4)
-                    .sources(vec![server.url.clone()]),
-            ),
+            DownloadRequest::new(&server.url, &dest)
+                .size(Some(payload.len() as u64))
+                .threads(4)
+                .sources(vec![server.url.clone()]),
+        ),
     )
     .await
     .expect("watchdog must not hang forever")
@@ -299,8 +299,8 @@ async fn resumes_without_refetching_completed_segments() {
             .resume(true)
             .sources(vec![server.url.clone()]),
     )
-        .await
-        .expect("续传应该成功");
+    .await
+    .expect("续传应该成功");
 
     assert_eq!(size, total);
     assert_eq!(std::fs::read(&dest).unwrap(), *payload);
@@ -345,8 +345,8 @@ async fn restarts_when_partial_file_is_missing() {
             .resume(true)
             .sources(vec![server.url.clone()]),
     )
-        .await
-        .expect("应该重头下完");
+    .await
+    .expect("应该重头下完");
 
     assert_eq!(size, total);
     assert_eq!(std::fs::read(&dest).unwrap(), *payload);
@@ -373,11 +373,11 @@ async fn slow_parallel_pass_finishes_remaining_ranges_on_one_connection() {
     let size = tokio::time::timeout(
         Duration::from_secs(120),
         download(
-        DownloadRequest::new(&server.url, &dest)
-            .threads(4)
-            .resume(true)
-            .sources(vec![server.url.clone()]),
-    ),
+            DownloadRequest::new(&server.url, &dest)
+                .threads(4)
+                .resume(true)
+                .sources(vec![server.url.clone()]),
+        ),
     )
     .await
     .expect("不能挂死")
@@ -386,13 +386,24 @@ async fn slow_parallel_pass_finishes_remaining_ranges_on_one_connection() {
     assert_eq!(size, payload.len() as u64);
     assert_eq!(std::fs::read(&dest).unwrap(), *payload);
 
-    // 被判太慢的分片会在单连接阶段重发一次，所以能看到重复的 Range 请求。
+    // 慢分片在低速换连接/断点续抓时会被多次请求，但每次从新的 offset
+    // 开始，所以区间不会完全相同——断言"某个初始分片被请求了两次以上"。
     let requests = server.requests.lock().unwrap().clone();
-    let unique: std::collections::HashSet<(u64, u64)> = requests.iter().copied().collect();
-    assert!(
-        requests.len() > unique.len(),
-        "应该有分片先被放弃、再由单连接补下"
-    );
+    let segments = compute_segments(payload.len() as u64, 4);
+    // 探测请求是 (0, 0)，不是分片抓取，排除掉。
+    let fetches: Vec<(u64, u64)> = requests
+        .iter()
+        .copied()
+        .filter(|range| *range != (0, 0))
+        .collect();
+    let retried = segments.iter().any(|(start, end)| {
+        fetches
+            .iter()
+            .filter(|(s, _)| s >= start && s <= end)
+            .count()
+            > 1
+    });
+    assert!(retried, "慢分片应被重新请求过：{fetches:?}");
 }
 
 /// 服务器不认 Range 时仍然要能下载（退回普通单连接流程）。
@@ -408,8 +419,8 @@ async fn resumable_falls_back_without_range_support() {
             .resume(true)
             .sources(vec![server.url.clone()]),
     )
-        .await
-        .expect("不支持 Range 也要能下载");
+    .await
+    .expect("不支持 Range 也要能下载");
 
     assert_eq!(size, payload.len() as u64);
     assert_eq!(std::fs::read(&dest).unwrap(), *payload);

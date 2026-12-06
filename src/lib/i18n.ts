@@ -1,5 +1,5 @@
 import { useMemo, useSyncExternalStore } from "react";
-import type { LauncherLanguage } from "./types";
+import type { LauncherLanguage } from "./types.ts";
 
 /**
  * Tiny launcher-wide translation layer.

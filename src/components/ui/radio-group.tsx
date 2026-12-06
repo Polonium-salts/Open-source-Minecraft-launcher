@@ -1,44 +1,99 @@
-"use client"
+import * as React from "react";
+import { cn } from "cn";
 
-import * as React from "react"
-import { cn } from "cn"
-import { CircleIcon } from "lucide-react"
-import { RadioGroup as RadioGroupPrimitive } from "radix-ui"
+interface RadioGroupContextValue {
+  name: string;
+  value?: string;
+  disabled?: boolean;
+  onSelect: (nextValue: string) => void;
+}
+
+const RadioGroupContext = React.createContext<RadioGroupContextValue | null>(null);
 
 function RadioGroup({
   className,
+  value,
+  defaultValue,
+  onValueChange,
+  name,
+  disabled,
+  children,
   ...props
-}: React.ComponentProps<typeof RadioGroupPrimitive.Root>) {
+}: Omit<React.ComponentProps<"div">, "onChange"> & {
+  value?: string;
+  defaultValue?: string;
+  onValueChange?: (value: string) => void;
+  name?: string;
+  disabled?: boolean;
+}) {
+  const autoName = React.useId();
+  const [internalValue, setInternalValue] = React.useState(defaultValue);
+  const isControlled = value !== undefined;
+  const currentValue = isControlled ? value : internalValue;
+
+  const ctxValue = React.useMemo<RadioGroupContextValue>(
+    () => ({
+      name: name ?? autoName,
+      value: currentValue,
+      disabled,
+      onSelect: (nextValue: string) => {
+        if (!isControlled) {
+          setInternalValue(nextValue);
+        }
+        onValueChange?.(nextValue);
+      },
+    }),
+    [autoName, currentValue, disabled, isControlled, name, onValueChange],
+  );
+
   return (
-    <RadioGroupPrimitive.Root
-      data-slot="radio-group"
-      className={cn("grid gap-3", className)}
-      {...props}
-    />
-  )
+    <RadioGroupContext.Provider value={ctxValue}>
+      <div
+        role="radiogroup"
+        data-slot="radio-group"
+        className={cn("grid gap-3", className)}
+        {...props}
+      >
+        {children}
+      </div>
+    </RadioGroupContext.Provider>
+  );
 }
 
 function RadioGroupItem({
   className,
+  value,
+  disabled,
   ...props
-}: React.ComponentProps<typeof RadioGroupPrimitive.Item>) {
+}: Omit<React.ComponentProps<"input">, "type" | "checked" | "onChange"> & {
+  value: string;
+}) {
+  const ctx = React.useContext(RadioGroupContext);
+  const isChecked = ctx?.value === value;
+  const isDisabled = Boolean(disabled || ctx?.disabled);
+
   return (
-    <RadioGroupPrimitive.Item
+    <input
+      type="radio"
+      name={ctx?.name}
+      value={value}
+      checked={isChecked}
+      disabled={isDisabled}
       data-slot="radio-group-item"
+      data-state={isChecked ? "checked" : "unchecked"}
+      data-disabled={isDisabled ? "" : undefined}
+      onChange={() => {
+        if (!isDisabled) {
+          ctx?.onSelect(value);
+        }
+      }}
       className={cn(
-        "aspect-square size-4 shrink-0 rounded-full border border-input text-primary shadow-xs transition-[color,box-shadow] outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-75 aria-invalid:border-destructive aria-invalid:ring-destructive/20 dark:bg-input/30 dark:aria-invalid:ring-destructive/40",
-        className
+        "radio radio-primary radio-sm shrink-0",
+        className,
       )}
       {...props}
-    >
-      <RadioGroupPrimitive.Indicator
-        data-slot="radio-group-indicator"
-        className="relative flex items-center justify-center"
-      >
-        <CircleIcon className="absolute top-1/2 left-1/2 size-2 -translate-x-1/2 -translate-y-1/2 fill-primary" />
-      </RadioGroupPrimitive.Indicator>
-    </RadioGroupPrimitive.Item>
-  )
+    />
+  );
 }
 
-export { RadioGroup, RadioGroupItem }
+export { RadioGroup, RadioGroupItem };

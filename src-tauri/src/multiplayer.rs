@@ -2,8 +2,8 @@
 //!
 //! 启动器在这里做三件事：
 //! 1. 下载并管理官方 `easytier-core` 可执行文件（与 MCTier 同样的思路）；
-//! 2. 用共享的网络名/密钥把一个虚拟局域网建立起来，家庭宽带的公网 IPv6
-//!    直接充当 P2P 入口，不依赖中转服务器；
+//! 2. 用共享的网络名/密钥把一个虚拟局域网建立起来，家庭宽带的公网 IPv4
+//!    或 IPv6 都能充当 P2P 入口（混合直连），不依赖中转服务器；
 //! 3. 把好友的 Minecraft 服务器探测出来，并在本机 `127.0.0.1` 上做一层
 //!    TCP 代理 + 局域网广播，让远端的存档出现在「多人游戏 → 局域网」里。
 //!
@@ -187,6 +187,17 @@ pub struct LocalIpv6Address {
     global: bool,
     /// 隐私扩展生成的临时地址会随时间轮换，不适合写进分享码。
     temporary: bool,
+}
+
+/// 本机 IPv4 地址。用于 IPv4/IPv6 混合 P2P：没有公网 IPv6 时，有公网 IPv4
+/// 依然可以做无中继直连。
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalIpv4Address {
+    address: String,
+    interface: String,
+    /// 公网单播地址：RFC1918 私网段、回环、链路本地、CGNAT 都算 false。
+    global: bool,
 }
 
 #[derive(Serialize, Clone)]
@@ -1193,6 +1204,30 @@ fn recv_bps_limit(config: &MultiplayerConfig) -> Option<u64> {
 /// 只用于发现，实际数据链路仍由 EasyTier 按延迟优先选择直连或最优中继。
 const BRIDGE_RELAY: &str = "tcp://public.easytier.cn:11010";
 
+/// 判断入口的主机部分是否是 IP 字面量（IPv4 或 IPv6），而不是域名。
+///
+/// 混合 P2P 只允许直接写明 IP 的入口：域名几乎都是共享中继节点，收下它们
+/// 会让“无中继”房间在用户不知情的情况下连上第三方。IPv6 用方括号包裹，
+/// IPv4 是点分十进制，两者都能在这里被认出来。
+fn peer_has_literal_ip(peer: &str) -> bool {
+    let rest = peer
+        .split_once("://")
+        .map(|(_, r)| r)
+        .unwrap_or(peer)
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or(peer);
+    let host = if let Some(inner) = rest.strip_prefix('[') {
+        inner.split(']').next().unwrap_or(inner)
+    } else if let Some((host, _)) = rest.rsplit_once(':') {
+        // 只有单个冒号才是 IPv4:port；IPv6 必须带方括号（normalize_peer 保证）。
+        host
+    } else {
+        rest
+    };
+    host.parse::<std::net::IpAddr>().is_ok()
+}
+
 /// 判断一个节点是否属于官方交汇节点（按域名，忽略协议与端口差异）。
 fn is_bridge_relay(peer: &str) -> bool {
     let lower = peer.to_ascii_lowercase();
@@ -1347,14 +1382,20 @@ pub async fn start_multiplayer(
     if config.p2p_only && config.relay {
         return Err("纯 P2P 模式不能同时启用共享节点中继".to_string());
     }
-    if config.p2p_only && !has_ipv6_binding() {
-        return Err("当前系统无法监听 IPv6，不能启动纯 P2P 房间".to_string());
-    }
     if config.p2p_only {
-        let addresses = get_local_ipv6_addresses().await;
-        if !addresses.iter().any(|address| address.global) {
+        // IPv4/IPv6 混合 P2P：只要有任意一种公网地址就能做无中继直连。
+        // 不再强制要求公网 IPv6，没有公网 v6 时用公网 v4 一样可以开房。
+        let has_global_v6 = get_local_ipv6_addresses()
+            .await
+            .iter()
+            .any(|address| address.global);
+        let has_global_v4 = get_local_ipv4_addresses()
+            .await
+            .iter()
+            .any(|address| address.global);
+        if !has_global_v6 && !has_global_v4 {
             return Err(
-                "没有检测到公网 IPv6 地址；请确认宽带/路由器已启用 IPv6，或改回公益节点模式"
+                "没有检测到公网 IPv4 或 IPv6 地址；请确认网络有公网 IP，或改回公益节点模式"
                     .to_string(),
             );
         }
@@ -1376,14 +1417,11 @@ pub async fn start_multiplayer(
         .map(|peer| normalize_peer(peer))
         .collect::<Result<Vec<_>, _>>()?;
     if config.p2p_only {
-        // 纯 P2P 只能出现显式 IPv6 入口。旧配置、手改的 localStorage 或
-        // 误粘贴的共享节点都在这里拒绝，避免“无中继”实际连上了第三方。
-        if let Some(peer) = peers
-            .iter()
-            .find(|peer| !peer.starts_with("udp://[") && !peer.starts_with("tcp://["))
-        {
+        // 混合 P2P 只接受显式的 IP 直连入口（IPv4 或 IPv6），域名（共享节点）
+        // 在这里拒绝，避免“无中继”实际连上了第三方。
+        if let Some(peer) = peers.iter().find(|peer| !peer_has_literal_ip(peer)) {
             return Err(format!(
-                "纯 P2P 只接受 IPv6 直连入口，不能使用共享节点：{peer}"
+                "纯 P2P 只接受 IPv4/IPv6 直连入口，不能使用共享节点：{peer}"
             ));
         }
     } else {
@@ -1393,10 +1431,18 @@ pub async fn start_multiplayer(
         peers = relay_peers(&peers);
     }
 
-    let mut listeners = format!("tcp://0.0.0.0:{listen_port},udp://0.0.0.0:{listen_port}");
-    if config.p2p_only || has_ipv6_binding() {
-        listeners = format!("tcp://[::]:{listen_port},udp://[::]:{listen_port}");
-    }
+    // 混合 P2P 同时监听 IPv4 与 IPv6：有公网 v4 的对方走 v4，有 v6 的走 v6。
+    // Windows 上 `[::]` 默认双栈，这里再显式列出 `0.0.0.0` 作为兜底，确保
+    // 没有 IPv6 的机器也能收到 v4 直连。中继模式保持原样（双栈优先）。
+    let listeners = if config.p2p_only {
+        format!(
+            "tcp://0.0.0.0:{listen_port},udp://0.0.0.0:{listen_port},tcp://[::]:{listen_port},udp://[::]:{listen_port}"
+        )
+    } else if has_ipv6_binding() {
+        format!("tcp://[::]:{listen_port},udp://[::]:{listen_port}")
+    } else {
+        format!("tcp://0.0.0.0:{listen_port},udp://0.0.0.0:{listen_port}")
+    };
 
     // 重新开房前必须等旧内核完全退出：残留的监听端口和虚拟 IP 会让
     // 新实例一启动就被网络判定为重复节点。
@@ -1430,7 +1476,7 @@ pub async fn start_multiplayer(
         "cobble",
         if config.p2p_only {
             format!(
-                "房间组网网络：{}，纯 IPv6 P2P（无中继），监听 UDP/TCP {}。等待对方回执码后建立直连。",
+                "房间组网网络：{}，IPv4/IPv6 混合 P2P（无中继），监听 UDP/TCP {}。等待对方回执码后建立直连。",
                 name, listen_port
             )
         } else {
@@ -3072,9 +3118,9 @@ pub async fn get_multiplayer_peers(
 
 /// 房主在房间运行中登记访客入口。
 ///
-/// 纯 P2P 没有信令服务器，房主只能从访客发来的回执码里拿到对方的 IPv6
-/// 地址，然后通过本机 RPC 让内核主动发起打洞。这里不重启内核，避免把已经
-/// 连上的其他访客一起踢下线。
+/// 混合 P2P 没有信令服务器，房主只能从访客发来的回执码里拿到对方的公网
+/// IPv4 或 IPv6 地址，然后通过本机 RPC 让内核主动发起打洞。这里不重启内核，
+/// 避免把已经连上的其他访客一起踢下线。
 pub async fn add_multiplayer_peer(
     root: String,
     peer: String,
@@ -3096,10 +3142,11 @@ pub async fn add_multiplayer_peer(
                 .unwrap_or(false);
         (running, runtime.rpc_port, runtime.relay)
     };
-    // 纯 P2P 只接受 IPv6 直连入口；中继房间允许运行时补一个引导节点，
+    // 混合 P2P 只接受 IP 直连入口（IPv4 或 IPv6）；域名这类共享节点要拒绝，
+    // 避免“无中继”房间被偷偷接上第三方。中继房间允许运行时补一个引导节点，
     // 这样访客落在另一个中继上时不用重启内核、也不用踢掉已有成员。
-    if !relay && !normalized.starts_with("udp://[") && !normalized.starts_with("tcp://[") {
-        return Err("纯 P2P 只接受访客的 IPv6 入口".to_string());
+    if !relay && !peer_has_literal_ip(&normalized) {
+        return Err("纯 P2P 只接受访客的 IPv4/IPv6 直连入口".to_string());
     }
     if !running {
         return Err("联机网络还没启动，先创建或加入房间".to_string());
@@ -3434,6 +3481,192 @@ fn is_global_ipv6(address: &str) -> bool {
         Ok(value) => (value & 0xe000) == 0x2000,
         Err(_) => false,
     }
+}
+
+/// 公网 IPv4 判定：排除回环、私网、链路本地、CGNAT 与保留段。
+///
+/// 只有这些地址才适合写进分享码/回执码供公网直连；私网地址（192.168.x、
+/// 10.x、172.16-31.x）写进去对方也连不上，只能用于局域网或中继模式。
+fn is_global_ipv4(address: &str) -> bool {
+    let octets = address
+        .split('.')
+        .map(|part| part.parse::<u8>().ok())
+        .collect::<Option<Vec<_>>>();
+    let Some(parts) = octets else {
+        return false;
+    };
+    if parts.len() != 4 {
+        return false;
+    }
+    let [a, b, c, d] = [parts[0], parts[1], parts[2], parts[3]];
+    if a == 0 || a == 127 || a == 255 {
+        return false;
+    }
+    // 10.0.0.0/8
+    if a == 10 {
+        return false;
+    }
+    // 172.16.0.0/12
+    if a == 172 && (16..=31).contains(&b) {
+        return false;
+    }
+    // 192.168.0.0/16
+    if a == 192 && b == 168 {
+        return false;
+    }
+    // 169.254.0.0/16 链路本地
+    if a == 169 && b == 254 {
+        return false;
+    }
+    // 100.64.0.0/10 CGNAT（运营商级私网，无公网可达性）
+    if a == 100 && (64..=127).contains(&b) {
+        return false;
+    }
+    // 192.0.0.0/24 IETF 协议分配、192.0.2.0/24 TEST-NET、198.18/15 基准测试
+    if a == 192 && b == 0 && c == 0 {
+        return false;
+    }
+    if a == 192 && b == 0 && c == 2 {
+        return false;
+    }
+    if a == 198 && (18..=19).contains(&b) {
+        return false;
+    }
+    // 224.0.0.0/4 组播、240.0.0.0/4 保留
+    if a >= 224 {
+        return false;
+    }
+    // 避免全 0 或全 255 的非法主机位
+    if c == 0 && d == 0 {
+        return false;
+    }
+    let _ = (c, d);
+    true
+}
+
+fn parse_ipv4_lines(text: &str) -> Vec<LocalIpv4Address> {
+    let mut found: Vec<LocalIpv4Address> = Vec::new();
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let mut parts = line.split('|');
+        let Some(address) = parts
+            .next()
+            .map(str::trim)
+            .filter(|value| {
+                value.parse::<std::net::Ipv4Addr>().is_ok()
+                    && !value.starts_with("127.")
+                    && *value != "0.0.0.0"
+            })
+        else {
+            continue;
+        };
+        let interface = parts.next().map(str::trim).unwrap_or("").to_string();
+        if found.iter().any(|entry| entry.address == address) {
+            continue;
+        }
+        found.push(LocalIpv4Address {
+            address: address.to_string(),
+            interface,
+            global: is_global_ipv4(address),
+        });
+    }
+    // 公网地址在前。
+    found.sort_by_key(|entry| !entry.global);
+    found
+}
+
+#[cfg(windows)]
+async fn read_ipv4_addresses() -> String {
+    let script = "Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -ne '127.0.0.1' } | ForEach-Object { $_.IPAddress + '|' + $_.InterfaceAlias }";
+    let mut command = Command::new("powershell");
+    command
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .stdin(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW);
+    match command.output().await {
+        Ok(output) => String::from_utf8_lossy(&output.stdout).to_string(),
+        Err(_) => String::new(),
+    }
+}
+
+#[cfg(target_os = "linux")]
+async fn read_ipv4_addresses() -> String {
+    match Command::new("ip")
+        .args(["-o", "-4", "addr", "show", "scope", "global"])
+        .output()
+        .await
+    {
+        Ok(output) => {
+            let text = String::from_utf8_lossy(&output.stdout);
+            let mut lines = Vec::new();
+            for line in text.lines() {
+                // `2: eth0    inet 192.168.1.5/24 ...`
+                let mut fields = line.split_whitespace();
+                let _index = fields.next();
+                let interface = fields.next().unwrap_or("").trim_end_matches(':');
+                let mut address = "";
+                let mut expect_address = false;
+                for field in fields {
+                    if expect_address {
+                        address = field;
+                        break;
+                    }
+                    if field == "inet" {
+                        expect_address = true;
+                    }
+                }
+                if !address.is_empty() {
+                    lines.push(format!(
+                        "{}|{}",
+                        address.split('/').next().unwrap_or(address),
+                        interface
+                    ));
+                }
+            }
+            lines.join("\n")
+        }
+        Err(_) => String::new(),
+    }
+}
+
+#[cfg(target_os = "macos")]
+async fn read_ipv4_addresses() -> String {
+    match Command::new("ifconfig").output().await {
+        Ok(output) => {
+            let text = String::from_utf8_lossy(&output.stdout);
+            let mut lines = Vec::new();
+            let mut interface = String::new();
+            for line in text.lines() {
+                if !line.starts_with(char::is_whitespace) {
+                    interface = line.split(':').next().unwrap_or("").to_string();
+                    continue;
+                }
+                let trimmed = line.trim();
+                if let Some(rest) = trimmed.strip_prefix("inet ") {
+                    let address = rest.split_whitespace().next().unwrap_or("");
+                    if !address.is_empty() && address != "127.0.0.1" {
+                        lines.push(format!("{}|{}", address, interface));
+                    }
+                }
+            }
+            lines.join("\n")
+        }
+        Err(_) => String::new(),
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+async fn read_ipv4_addresses() -> String {
+    String::new()
+}
+
+/// 读取本机 IPv4 地址。供 IPv4/IPv6 混合 P2P 选择直连入口。
+pub async fn get_local_ipv4_addresses() -> Vec<LocalIpv4Address> {
+    let text = read_ipv4_addresses().await;
+    parse_ipv4_lines(&text)
 }
 
 fn parse_ipv6_lines(text: &str) -> Vec<LocalIpv6Address> {
@@ -4312,6 +4545,43 @@ mod tests {
         assert!(!is_global_ipv6("fe80::1"));
         assert!(!is_global_ipv6("fd00::1"));
         assert!(!is_global_ipv6("::1"));
+    }
+
+    #[test]
+    fn ipv4_detection_marks_only_public_unicast() {
+        assert!(is_global_ipv4("223.104.15.32"));
+        assert!(is_global_ipv4("8.8.8.8"));
+        assert!(!is_global_ipv4("192.168.1.8"));
+        assert!(!is_global_ipv4("10.0.0.1"));
+        assert!(!is_global_ipv4("172.16.5.4"));
+        assert!(!is_global_ipv4("172.31.255.255"));
+        assert!(is_global_ipv4("172.32.0.1"));
+        assert!(!is_global_ipv4("100.64.1.1"));
+        assert!(!is_global_ipv4("169.254.1.1"));
+        assert!(!is_global_ipv4("127.0.0.1"));
+        assert!(!is_global_ipv4("224.0.0.1"));
+        assert!(!is_global_ipv4("not-an-ip"));
+    }
+
+    #[test]
+    fn ipv4_output_is_parsed_and_sorted() {
+        let text = "192.168.1.8|以太网\n223.104.15.32|WLAN\n8.8.8.8|以太网\n223.104.15.32|WLAN\n127.0.0.1|Loopback";
+        let parsed = parse_ipv4_lines(text);
+        assert_eq!(parsed.len(), 3);
+        // 公网地址在前且去重。
+        assert_eq!(parsed[0].address, "223.104.15.32");
+        assert!(parsed[0].global);
+        assert_eq!(parsed[1].address, "8.8.8.8");
+        assert_eq!(parsed[2].address, "192.168.1.8");
+        assert!(!parsed[2].global);
+    }
+
+    #[test]
+    fn peer_literal_ip_detection_accepts_v4_and_v6_but_not_domains() {
+        assert!(peer_has_literal_ip("tcp://223.104.15.32:11010"));
+        assert!(peer_has_literal_ip("udp://[240e:3b5::20]:11010"));
+        assert!(!peer_has_literal_ip("tcp://public.easytier.cn:11010"));
+        assert!(!peer_has_literal_ip("tcp://mc.example.com:11010"));
     }
     #[test]
     fn ipv6_output_is_parsed_and_sorted() {

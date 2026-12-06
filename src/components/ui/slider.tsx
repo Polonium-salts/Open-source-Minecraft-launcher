@@ -1,8 +1,18 @@
-"use client"
+import * as React from "react";
+import { cn } from "cn";
 
-import * as React from "react"
-import { cn } from "cn"
-import { Slider as SliderPrimitive } from "radix-ui"
+type SliderProps = Omit<
+  React.ComponentProps<"input">,
+  "value" | "defaultValue" | "onChange" | "type"
+> & {
+  value?: number[];
+  defaultValue?: number[];
+  min?: number;
+  max?: number;
+  step?: number;
+  onValueChange?: (value: number[]) => void;
+  onValueCommit?: (value: number[]) => void;
+};
 
 function Slider({
   className,
@@ -10,53 +20,61 @@ function Slider({
   value,
   min = 0,
   max = 100,
+  step = 1,
+  disabled,
+  onValueChange,
+  onValueCommit,
+  onPointerUp,
+  onKeyUp,
   ...props
-}: React.ComponentProps<typeof SliderPrimitive.Root>) {
-  const _values = React.useMemo(
-    () =>
-      Array.isArray(value)
-        ? value
-        : Array.isArray(defaultValue)
-          ? defaultValue
-          : [min, max],
-    [value, defaultValue, min, max]
-  )
+}: SliderProps) {
+  const isControlled = Array.isArray(value);
+  const [internalValue, setInternalValue] = React.useState<number>(
+    Array.isArray(defaultValue) && defaultValue.length > 0 ? defaultValue[0] : min,
+  );
+
+  const currentValue = isControlled ? (value[0] ?? min) : internalValue;
+
+  const commit = (val: number) => {
+    onValueCommit?.([val]);
+  };
 
   return (
-    <SliderPrimitive.Root
+    <div
       data-slot="slider"
-      defaultValue={defaultValue}
-      value={value}
-      min={min}
-      max={max}
+      data-disabled={disabled ? "" : undefined}
       className={cn(
-        "relative flex w-full touch-none items-center select-none data-[disabled]:opacity-75 data-[orientation=vertical]:h-full data-[orientation=vertical]:min-h-44 data-[orientation=vertical]:w-auto data-[orientation=vertical]:flex-col",
-        className
+        "relative flex w-full items-center select-none data-[disabled]:opacity-75",
+        className,
       )}
-      {...props}
     >
-      <SliderPrimitive.Track
-        data-slot="slider-track"
-        className={cn(
-          "relative grow overflow-hidden rounded-full bg-muted data-[orientation=horizontal]:h-1.5 data-[orientation=horizontal]:w-full data-[orientation=vertical]:h-full data-[orientation=vertical]:w-1.5"
-        )}
-      >
-        <SliderPrimitive.Range
-          data-slot="slider-range"
-          className={cn(
-            "absolute bg-primary data-[orientation=horizontal]:h-full data-[orientation=vertical]:w-full"
-          )}
-        />
-      </SliderPrimitive.Track>
-      {Array.from({ length: _values.length }, (_, index) => (
-        <SliderPrimitive.Thumb
-          data-slot="slider-thumb"
-          key={index}
-          className="block size-4 shrink-0 rounded-full border border-primary bg-white shadow-sm ring-ring/50 transition-[color,box-shadow] hover:ring-4 focus-visible:ring-4 focus-visible:outline-hidden disabled:pointer-events-none disabled:opacity-75"
-        />
-      ))}
-    </SliderPrimitive.Root>
-  )
+      <input
+        type="range"
+        min={min}
+        max={max}
+        step={step}
+        disabled={disabled}
+        value={currentValue}
+        onChange={(event) => {
+          const next = Number(event.currentTarget.value);
+          if (!isControlled) {
+            setInternalValue(next);
+          }
+          onValueChange?.([next]);
+        }}
+        onPointerUp={(event) => {
+          onPointerUp?.(event);
+          commit(Number(event.currentTarget.value));
+        }}
+        onKeyUp={(event) => {
+          onKeyUp?.(event);
+          commit(Number(event.currentTarget.value));
+        }}
+        className="range range-primary range-xs w-full"
+        {...props}
+      />
+    </div>
+  );
 }
 
-export { Slider }
+export { Slider };

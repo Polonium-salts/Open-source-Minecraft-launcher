@@ -1,4 +1,4 @@
-import glossary from "./search-glossary.json";
+import glossary from "./search-glossary.json" with { type: "json" };
 
 type GlossaryEntry = readonly [term: string, english: string];
 

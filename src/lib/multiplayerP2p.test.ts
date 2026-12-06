@@ -15,6 +15,7 @@ import {
   pickFastestRelayServer,
   buildMultiplayerPeers,
   inferServerLatencies,
+  isPublicAddress,
   FALLBACK_REDUNDANT_RELAYS,
   ROOM_BRIDGE_RELAYS,
   supportsIpv6P2p,
@@ -62,13 +63,31 @@ test("share code round-trips a pure P2P host entry without a relay server", () =
   assert.equal(parsed.listenPort, 11010);
 });
 
-test("a P2P share code with a non-IPv6 peer is rejected", () => {
+test("a P2P share code with a relay domain peer is rejected", () => {
   const config = pureP2pConfig();
   const code = buildShareCode(config).replace(
     encodeURIComponent(`udp://[${HOST_IPV6}]:11010`),
     encodeURIComponent("tcp://public.easytier.cn:11010"),
   );
+  // 域名是共享中继节点，混合 P2P 仍要拒绝，避免偷偷连上第三方。
   assert.equal(parseShareCode(code), null);
+});
+
+test("a P2P share code with a public IPv4 peer is accepted", () => {
+  const config = { ...pureP2pConfig(), hostEntry: "tcp://223.104.15.32:11010" };
+  const code = buildShareCode(config);
+  const parsed = parseShareCode(code);
+  assert.ok(parsed);
+  assert.equal(parsed.mode, "p2p");
+  assert.equal(parsed.peer, "tcp://223.104.15.32:11010");
+  assert.equal(parsed.listenPort, 11010);
+});
+
+test("a P2P share code with a private IPv4 peer is rejected", () => {
+  const config = { ...pureP2pConfig(), hostEntry: "tcp://192.168.1.8:11010" };
+  const parsed = parseShareCode(buildShareCode(config));
+  // 私网地址对方不可达，不能作为公网直连入口。
+  assert.equal(parsed, null);
 });
 
 test("peer receipt round-trips and prefers a stable global address", () => {
@@ -109,6 +128,42 @@ test("peer receipt round-trips and prefers a stable global address", () => {
     },
   ], temporary));
   assert.equal(selected?.peer, `udp://[${temporary}]:11010`);
+});
+
+test("peer receipt round-trips a public IPv4 address", () => {
+  const config = pureP2pConfig();
+  const receipt = buildPeerReceipt(config, [
+    { address: "223.104.15.32", interface: "WLAN", global: true },
+    { address: "192.168.1.8", interface: "WLAN", global: false },
+  ]);
+  const parsed = parsePeerReceipt(receipt);
+  assert.ok(parsed);
+  assert.equal(parsed.peer, "tcp://223.104.15.32:11010");
+});
+
+test("a receipt with a relay domain or private IPv4 is rejected", () => {
+  assert.equal(
+    parsePeerReceipt("cobble-mp://reply?name=p2p-room&peer=tcp%3A%2F%2Fpublic.easytier.cn%3A11010"),
+    null,
+  );
+  assert.equal(
+    parsePeerReceipt("cobble-mp://reply?name=p2p-room&peer=tcp%3A%2F%2F192.168.1.8%3A11010"),
+    null,
+  );
+});
+
+test("isPublicAddress distinguishes public from private and ULA addresses", () => {
+  assert.equal(isPublicAddress("223.104.15.32"), true);
+  assert.equal(isPublicAddress("8.8.8.8"), true);
+  assert.equal(isPublicAddress("192.168.1.8"), false);
+  assert.equal(isPublicAddress("10.0.0.1"), false);
+  assert.equal(isPublicAddress("172.16.5.4"), false);
+  assert.equal(isPublicAddress("100.64.1.1"), false);
+  assert.equal(isPublicAddress("127.0.0.1"), false);
+  assert.equal(isPublicAddress(HOST_IPV6), true);
+  assert.equal(isPublicAddress("fd00::1"), false);
+  assert.equal(isPublicAddress("fe80::1"), false);
+  assert.equal(isPublicAddress("example.com"), false);
 });
 
 test("old P2P configs cannot smuggle a public relay back in", () => {

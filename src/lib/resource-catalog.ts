@@ -24,7 +24,7 @@ import {
   Package,
   Sparkles,
 } from "lucide-react";
-import type { ContentProjectType } from "./types";
+import type { ContentProjectType } from "./types.ts";
 
 /** `versions` is the launcher's built-in core page, not a PCL2 resource type. */
 export type CatalogCategory = "versions" | ContentProjectType;

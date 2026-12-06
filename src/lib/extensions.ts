@@ -1,5 +1,6 @@
-import type { ExtensionItem } from "./types";
-import { executeExtensionRust } from "./backend";
+import type { Context, ForkScope } from "@cordisjs/core";
+import type { ExtensionItem } from "./types.ts";
+import { executeExtensionRust } from "./backend.ts";
 
 export interface ExtensionLogEntry {
   id: string;
@@ -143,6 +144,8 @@ function createStorageArea(extensionId: string): Record<string, unknown> {
 }
 
 class ExtensionRuntimeManager {
+  private ctx: Context | null = null;
+  private extensionScopes = new Map<string, ForkScope>();
   private activeExtensions = new Map<string, ExtensionItem>();
   private onLaunchListeners: Array<(event: unknown) => void> = [];
   private onExitListeners: Array<(event: unknown) => void> = [];
@@ -153,11 +156,51 @@ class ExtensionRuntimeManager {
   private runtimeEvents = new Map<string, ChromeEvent>();
   private enabled = true;
 
-  /** Master switch from Settings → Developer; disabling releases every hook. */
+  /** Bind this extension host to a Cordis root Context so each extension runs in an isolated ForkScope. */
+  attachContext(ctx: Context): void {
+    if (this.ctx === ctx) return;
+    this.detachContext();
+    this.ctx = ctx;
+  }
+
+  /** Dispose all extension ForkScopes and detach from the Cordis Context. */
+  detachContext(): void {
+    this.disposeAllScopes();
+    this.ctx = null;
+  }
+
+  private disposeAllScopes(): void {
+    for (const scope of this.extensionScopes.values()) {
+      try {
+        scope.dispose();
+      } catch {
+        // ignore disposal errors from faulty third-party extensions
+      }
+    }
+    this.extensionScopes.clear();
+  }
+
+  deactivateExtension(extensionId: string): void {
+    const scope = this.extensionScopes.get(extensionId);
+    if (scope) {
+      this.extensionScopes.delete(extensionId);
+      try {
+        scope.dispose();
+      } catch {
+        // ignore
+      }
+    }
+    this.activeExtensions.delete(extensionId);
+    this.runtimeEvents.delete(extensionId);
+    this.wasmInstances.delete(extensionId);
+  }
+
+  /** Master switch from Settings → Developer; disabling releases every hook and ForkScope. */
   setEnabled(enabled: boolean) {
     if (this.enabled === enabled) return;
     this.enabled = enabled;
     if (!enabled) {
+      this.disposeAllScopes();
       this.activeExtensions.clear();
       this.onLaunchListeners = [];
       this.onExitListeners = [];
@@ -356,11 +399,14 @@ class ExtensionRuntimeManager {
     return undefined;
   }
 
-  // Execute background script with the `launcher` API bridge
+  // Execute background script with the `launcher` + scoped Cordis `ctx` API bridge
   async activateExtension(ext: ExtensionItem) {
     if (!this.enabled || !ext.enabled || !ext.jsCode) {
       return;
     }
+
+    // Re-activating an extension disposes its previous Cordis ForkScope cleanly.
+    this.deactivateExtension(ext.id);
     this.activeExtensions.set(ext.id, ext);
     this.appendLog(ext.id, "info", `正在启动扩展后台服务: ${ext.manifest.name} (v${ext.manifest.version})`);
 
@@ -370,101 +416,164 @@ class ExtensionRuntimeManager {
     this.runtimeEvents.set(ext.id, runtimeEvent);
     const chromeApi = this.createChromeApi(ext, runtimeEvent);
 
-    // Build the `launcher` bridge
-    const storagePrefix = `osml_ext_${ext.id}_`;
-    const launcherBridge = {
-      storage: {
-        get: async (key: string) => {
-          try {
-            const raw = localStorage.getItem(storagePrefix + key);
-            return raw ? JSON.parse(raw) : null;
-          } catch {
-            return null;
-          }
-        },
-        set: async (key: string, val: unknown) => {
-          try {
-            localStorage.setItem(storagePrefix + key, JSON.stringify(val));
-          } catch {
-            // ignore
-          }
-        },
-        remove: async (key: string) => {
-          localStorage.removeItem(storagePrefix + key);
-        },
-      },
-      game: {
-        onLaunch: (callback: (event: unknown) => void) => {
-          this.onLaunchListeners.push(callback);
-        },
-        onExit: (callback: (event: unknown) => void) => {
-          this.onExitListeners.push(callback);
-        },
-      },
-      ui: {
-        notify: (opts: { title: string; message: string; type?: "info" | "success" | "warning" | "error" }) => {
-          this.appendLog(ext.id, "info", `[通知] ${opts.title}: ${opts.message}`);
-          if (this.notificationHandler) {
-            this.notificationHandler(opts.title, opts.message, opts.type || "info");
-          }
-        },
-      },
-      rust: {
-        call: async (fnName: string, args: Record<string, unknown> = {}) => {
-          this.appendLog(ext.id, "info", `[Rust 调用] 函数: ${fnName}, 入参: ${JSON.stringify(args)}`);
-          // 1. Try local WebAssembly export first if available
-          if (wasmInstance && wasmInstance.exports && typeof (wasmInstance.exports as Record<string, unknown>)[fnName] === "function") {
+    const runInContext = (subCtx: Context | null) => {
+      const storagePrefix = `osml_ext_${ext.id}_`;
+      const launcherBridge = {
+        storage: {
+          get: async (key: string) => {
             try {
-              const wasmFn = (wasmInstance.exports as Record<string, unknown>)[fnName] as (...a: unknown[]) => unknown;
-              const a = Number(args.a || 0);
-              const b = Number(args.b || 0);
-              const res = wasmFn(a, b);
-              this.appendLog(ext.id, "info", `[Rust WASM 导出函数执行成功]: ${res}`);
-              return { result: res, source: "wasm" };
-            } catch (wasmErr) {
-              this.appendLog(ext.id, "warn", `WASM 执行失败，尝试转发后端 Rust: ${String(wasmErr)}`);
+              const raw = localStorage.getItem(storagePrefix + key);
+              return raw ? JSON.parse(raw) : null;
+            } catch {
+              return null;
             }
-          }
-          // 2. Forward to native Rust backend
-          try {
-            const res = await executeExtensionRust(ext.id, fnName, args);
-            this.appendLog(ext.id, "info", `[Rust 原生引擎执行成功]: ${JSON.stringify(res)}`);
-            return res;
-          } catch (rustErr) {
-            this.appendLog(ext.id, "error", `Rust 逻辑执行异常: ${String(rustErr)}`);
-            throw rustErr;
-          }
+          },
+          set: async (key: string, val: unknown) => {
+            try {
+              localStorage.setItem(storagePrefix + key, JSON.stringify(val));
+            } catch {
+              // ignore
+            }
+          },
+          remove: async (key: string) => {
+            localStorage.removeItem(storagePrefix + key);
+          },
         },
-      },
-    };
-
-    // Sandboxed execution of background.js
-    try {
-      const sandboxFn = new Function(
-        "launcher",
-        "chrome",
-        "browser",
-        "console",
-        `"use strict";\n${ext.jsCode}\n`
-      );
-
-      const scopedConsole = {
-        log: (...args: unknown[]) => this.appendLog(ext.id, "info", args.map(String).join(" ")),
-        warn: (...args: unknown[]) => this.appendLog(ext.id, "warn", args.map(String).join(" ")),
-        error: (...args: unknown[]) => this.appendLog(ext.id, "error", args.map(String).join(" ")),
-        info: (...args: unknown[]) => this.appendLog(ext.id, "info", args.map(String).join(" ")),
+        game: {
+          onLaunch: (callback: (event: unknown) => void) => {
+            if (subCtx) {
+              return subCtx.on("game/launch", (status) => {
+                try {
+                  callback(status);
+                } catch (err) {
+                  this.appendLog(ext.id, "error", `扩展处理 onLaunch 报错: ${String(err)}`);
+                }
+              });
+            }
+            this.onLaunchListeners.push(callback);
+            return () => {
+              this.onLaunchListeners = this.onLaunchListeners.filter((l) => l !== callback);
+            };
+          },
+          onExit: (callback: (event: unknown) => void) => {
+            if (subCtx) {
+              return subCtx.on("game/exit", (payload) => {
+                try {
+                  callback(payload);
+                } catch (err) {
+                  this.appendLog(ext.id, "error", `扩展处理 onExit 报错: ${String(err)}`);
+                }
+              });
+            }
+            this.onExitListeners.push(callback);
+            return () => {
+              this.onExitListeners = this.onExitListeners.filter((l) => l !== callback);
+            };
+          },
+        },
+        ui: {
+          notify: (opts: { title: string; message: string; type?: "info" | "success" | "warning" | "error" }) => {
+            this.appendLog(ext.id, "info", `[通知] ${opts.title}: ${opts.message}`);
+            if (this.notificationHandler) {
+              this.notificationHandler(opts.title, opts.message, opts.type || "info");
+            } else if (subCtx && "notify" in subCtx) {
+              (subCtx as unknown as { notify?: { send: (t: string, title: string, msg?: string) => void } }).notify?.send(
+                opts.type || "info",
+                opts.title,
+                opts.message,
+              );
+            }
+          },
+        },
+        rust: {
+          call: async (fnName: string, args: Record<string, unknown> = {}) => {
+            this.appendLog(ext.id, "info", `[Rust 调用] 函数: ${fnName}, 入参: ${JSON.stringify(args)}`);
+            // 1. Try local WebAssembly export first if available
+            if (wasmInstance && wasmInstance.exports && typeof (wasmInstance.exports as Record<string, unknown>)[fnName] === "function") {
+              try {
+                const wasmFn = (wasmInstance.exports as Record<string, unknown>)[fnName] as (...a: unknown[]) => unknown;
+                const a = Number(args.a || 0);
+                const b = Number(args.b || 0);
+                const res = wasmFn(a, b);
+                this.appendLog(ext.id, "info", `[Rust WASM 导出函数执行成功]: ${res}`);
+                return { result: res, source: "wasm" };
+              } catch (wasmErr) {
+                this.appendLog(ext.id, "warn", `WASM 执行失败，尝试转发后端 Rust: ${String(wasmErr)}`);
+              }
+            }
+            // 2. Forward to native Rust backend
+            try {
+              const res = await executeExtensionRust(ext.id, fnName, args);
+              this.appendLog(ext.id, "info", `[Rust 原生引擎执行成功]: ${JSON.stringify(res)}`);
+              return res;
+            } catch (rustErr) {
+              this.appendLog(ext.id, "error", `Rust 逻辑执行异常: ${String(rustErr)}`);
+              throw rustErr;
+            }
+          },
+        },
       };
 
-      sandboxFn(launcherBridge, chromeApi, chromeApi, scopedConsole);
-      this.appendLog(ext.id, "info", "后台脚本执行完毕并常驻监听。");
-    } catch (err) {
-      this.appendLog(ext.id, "error", `执行 background.js 错误: ${String(err)}`);
+      const safeScopedCtx = subCtx
+        ? {
+            name: ext.id,
+            on: (event: "game/launch" | "game/exit" | "settings/change" | "notify", listener: (...args: unknown[]) => void) =>
+              subCtx.on(event as never, listener as never),
+            once: (event: "game/launch" | "game/exit" | "settings/change" | "notify", listener: (...args: unknown[]) => void) =>
+              subCtx.once(event as never, listener as never),
+            effect: (callback: () => () => void) => subCtx.effect(() => callback()),
+          }
+        : undefined;
+
+      try {
+        const sandboxFn = new Function(
+          "launcher",
+          "chrome",
+          "browser",
+          "console",
+          "ctx",
+          `"use strict";\n${ext.jsCode}\n`,
+        );
+
+        const scopedConsole = {
+          log: (...args: unknown[]) => this.appendLog(ext.id, "info", args.map(String).join(" ")),
+          warn: (...args: unknown[]) => this.appendLog(ext.id, "warn", args.map(String).join(" ")),
+          error: (...args: unknown[]) => this.appendLog(ext.id, "error", args.map(String).join(" ")),
+          info: (...args: unknown[]) => this.appendLog(ext.id, "info", args.map(String).join(" ")),
+        };
+
+        sandboxFn(launcherBridge, chromeApi, chromeApi, scopedConsole, safeScopedCtx);
+        this.appendLog(ext.id, "info", "后台脚本执行完毕并常驻监听。");
+      } catch (err) {
+        this.appendLog(ext.id, "error", `执行 background.js 错误: ${String(err)}`);
+      }
+    };
+
+    if (this.ctx) {
+      const scope = this.ctx.plugin({
+        name: `extension:${ext.id}`,
+        apply: (subCtx) => {
+          subCtx.effect(() => () => {
+            this.activeExtensions.delete(ext.id);
+            this.runtimeEvents.delete(ext.id);
+            this.wasmInstances.delete(ext.id);
+          });
+          runInContext(subCtx);
+        },
+      });
+      this.extensionScopes.set(ext.id, scope);
+    } else {
+      runInContext(null);
     }
   }
 
-  // Trigger game lifecycle hooks
+  // Trigger game lifecycle hooks (fallback when running outside Cordis kernel)
   notifyGameLaunch(event: unknown) {
     if (!this.enabled) return;
+    if (this.ctx) {
+      this.ctx.emit("game/launch", event as never);
+      return;
+    }
     this.appendLog("system", "info", `分发游戏启动生命周期事件给 ${this.onLaunchListeners.length} 个监听器`);
     for (const listener of this.onLaunchListeners) {
       try {
@@ -477,6 +586,10 @@ class ExtensionRuntimeManager {
 
   notifyGameExit(event: unknown) {
     if (!this.enabled) return;
+    if (this.ctx) {
+      this.ctx.emit("game/exit", event as never);
+      return;
+    }
     this.appendLog("system", "info", `分发游戏退出生命周期事件给 ${this.onExitListeners.length} 个监听器`);
     for (const listener of this.onExitListeners) {
       try {

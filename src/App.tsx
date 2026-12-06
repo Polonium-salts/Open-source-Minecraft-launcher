@@ -15,7 +15,6 @@ import { getCurrentWindow } from "@/lib/desktop";
 import { Sidebar, TitleBar } from "./components/Chrome";
 import type { DownloadFileEvent } from "./components/DownloadsView";
 import { HomeView } from "./components/HomeView";
-import { extensionRuntime } from "./lib/extensions";
 import type { LogEntry } from "./components/Console";
 
 /**
@@ -137,7 +136,7 @@ function ViewLoading() {
   );
 }
 import { Toaster } from "./components/ui/sonner";
-import { toast } from "sonner";
+import { useCordis, useLauncherSettings } from "./core/react";
 import {
   cancelInstall,
   checkVersionFiles,
@@ -163,12 +162,9 @@ import {
   setDownloadPreference,
   setDownloadSpeedLimit,
   stopGame,
-  subscribe,
 } from "./lib/backend";
-import { applyThemeToDom } from "./lib/theme";
 import { timeNow } from "./lib/format";
-import { hydrateSettingsFromDisk, loadSettings, saveSettings } from "./lib/settings";
-import { setLanguage, useI18n } from "./lib/i18n";
+import { useI18n } from "./lib/i18n";
 import {
   loadVersionSettings,
   resolveVersionLaunchSettings,
@@ -245,7 +241,8 @@ function loadDownloadHistory(): DownloadHistoryRecord[] {
 }
 
 export default function App() {
-  const [settings, setSettings] = useState<LauncherSettings>(loadSettings);
+  const ctx = useCordis();
+  const [settings, setSettings] = useLauncherSettings();
   const [systemInfo, setSystemInfo] = useState<SystemInfo | null>(null);
   const [manifest, setManifest] = useState<VersionManifest | null>(null);
   const [installed, setInstalled] = useState<InstalledVersion[]>([]);
@@ -424,34 +421,13 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, []);
 
-  useEffect(() => {
-    const raf = window.requestAnimationFrame(() => {
-      applyThemeToDom(settings);
-    });
-    return () => window.cancelAnimationFrame(raf);
-  }, [
-    settings.customThemeColor,
-    settings.themeMode,
-    settings.fontFamily,
-    settings.fontWeight,
-    settings.letterSpacing,
-    settings.enableAnimation,
-    settings.uiOpacity,
-  ]);
-
   // Declared before the account effects below: a failed token renewal has to
-  // surface as a toast, and toasts are shared by the whole app.
+  // surface as a toast, and toasts are shared by the whole app via Cordis notify.
   const pushToast = useCallback(
     (tone: "success" | "error" | "info", title: string, detail?: string) => {
-      const options = {
-        description: detail,
-        duration: tone === "error" ? 8000 : 5000,
-      };
-      if (tone === "success") toast.success(title, options);
-      else if (tone === "error") toast.error(title, options);
-      else toast.info(title, options);
+      ctx.notify.send(tone, title, detail);
     },
-    [],
+    [ctx],
   );
 
   // The Microsoft sign-in decides which Bedrock core a launch may use, so the
@@ -562,7 +538,6 @@ export default function App() {
 
   useEffect(() => {
     const handleBeforeUnload = () => {
-      saveSettings(settingsRef.current);
       saveVersionSettings(versionSettingsRef.current);
       const currentTask = activeInstallParamsRef.current;
       if (currentTask) {
@@ -610,11 +585,6 @@ export default function App() {
 
   useEffect(() => {
     settingsRef.current = settings;
-    setLanguage(settings.language);
-    const timer = window.setTimeout(() => {
-      saveSettings(settings);
-    }, 200);
-    return () => window.clearTimeout(timer);
   }, [settings]);
 
   useEffect(() => {
@@ -624,10 +594,6 @@ export default function App() {
       backendConsoleEnabled: settings.showBackendConsole,
     }).catch(() => undefined);
   }, [settings.enableDevTools, settings.showBackendConsole]);
-
-  useEffect(() => {
-    extensionRuntime.setEnabled(settings.enableExtensions);
-  }, [settings.enableExtensions]);
 
   useEffect(() => {
     if (!settings.enableExtensions && view === "extensions") setView("home");
@@ -871,14 +837,9 @@ export default function App() {
     }
   }, [pushToast]);
 
-  // Boot: hydrate settings.json from launcher-data and read system info.
+  // Boot: read system info (settings disk hydration is handled by Cordis SettingsService).
   useEffect(() => {
     let alive = true;
-    void hydrateSettingsFromDisk().then((hydrated) => {
-      if (alive && hydrated) {
-        setSettings(hydrated);
-      }
-    });
     getSystemInfo()
       .then((info) => {
         if (!alive) return;
@@ -1002,21 +963,8 @@ export default function App() {
     downloadNavigationRef.current = null;
   }, []);
 
-  // Wire up backend events once.
+  // Wire up backend events through the Cordis event bus in an isolated ForkScope.
   useEffect(() => {
-    let disposed = false;
-    const cleanups: Array<() => void> = [];
-    const track = (promise: Promise<() => void>) => {
-      promise
-        .then((cleanup) => {
-          if (disposed) cleanup();
-          else cleanups.push(cleanup);
-        })
-        .catch((error) => {
-          console.error("event subscription failed", error);
-        });
-    };
-
     let progressRaf: number | null = null;
     let queuedProgress: InstallProgress | null = null;
     let queuedFileAdditions: DownloadFileEvent[] = [];
@@ -1063,192 +1011,192 @@ export default function App() {
       }
     };
 
-    track(
-      subscribe("install:progress", (incoming) => {
-        const prev = latestProgressRef.current;
-        let progress = incoming;
-        if (
-          prev &&
-          prev.versionId === incoming.versionId &&
-          incoming.stage !== "done"
-        ) {
-          const prevPct =
-            prev.total > 0 ? Math.round((prev.done / prev.total) * 100) : 0;
-          const nextPct =
-            incoming.total > 0 ? Math.round((incoming.done / incoming.total) * 100) : 0;
-          const clampedDone =
-            incoming.total === 100
-              ? Math.max(prev.total === 100 ? prev.done : prevPct, nextPct)
-              : incoming.done;
-          const prevTotalBytes = prev.totalBytes ?? 0;
-          const nextTotalBytes = incoming.totalBytes ?? 0;
-          const clampedTotalBytes = Math.max(prevTotalBytes, nextTotalBytes);
-          const prevDlBytes = prev.downloadedBytes ?? 0;
-          const nextDlBytes = incoming.downloadedBytes ?? 0;
-          const clampedDlBytes =
-            clampedTotalBytes > 0
-              ? Math.min(clampedTotalBytes, Math.max(prevDlBytes, nextDlBytes))
-              : Math.max(prevDlBytes, nextDlBytes);
-          progress = {
-            ...incoming,
-            done: clampedDone,
-            downloadedBytes: clampedDlBytes,
-            totalBytes: clampedTotalBytes,
-          };
-        }
-        latestProgressRef.current = progress;
-        queuedProgress = progress;
-
-        const speed = progress.speedBps ?? 0;
-        const detailKey = `${progress.stage}:${progress.detail}`;
-        if (progress.detail && detailKey !== lastDetailRef.current) {
-          lastDetailRef.current = detailKey;
-          queuedFileAdditions.unshift({
-            id: ++fileEventId.current,
-            time: timeNow(),
-            versionId: progress.versionId,
-            stage: progress.stage,
-            detail: progress.detail,
-            speedBps: speed,
-            status: "active",
-          });
-        }
-
-        if (progress.fileLogs && progress.fileLogs.length > 0) {
-          for (let i = 0; i < progress.fileLogs.length; i += 1) {
-            const log = progress.fileLogs[i];
-            queuedCompletedKeys.add(`${log.stage}:${log.file}`);
-            queuedFileAdditions.unshift({
-              id: ++fileEventId.current,
-              time: timeNow(),
-              versionId: progress.versionId,
-              stage: log.stage,
-              detail: log.file,
-              speedBps:
-                log.elapsedMs > 0
-                  ? Math.round((log.bytes * 1000) / log.elapsedMs)
-                  : 0,
-              status: log.status,
-              bytes: log.bytes,
-              totalBytes: log.totalBytes,
-              threads: log.threads,
-              elapsedMs: log.elapsedMs,
-              error: log.error,
-            });
-          }
-          if (queuedFileAdditions.length > MAX_FILE_EVENTS) {
-            queuedFileAdditions.length = MAX_FILE_EVENTS;
-          }
-        }
-
-        if (progress.stage === "done" || progress.stage === "error") {
+    const scope = ctx.plugin({
+      name: "app-events",
+      apply(subCtx) {
+        subCtx.effect(() => () => {
           if (progressRaf !== null) {
             window.cancelAnimationFrame(progressRaf);
             progressRaf = null;
           }
-          flushQueuedProgress();
-        } else if (progressRaf === null) {
-          progressRaf = window.requestAnimationFrame(flushQueuedProgress);
-        }
-      }),
-    );
-    track(
-      subscribe("game:log", (payload) => {
-        pushLog(payload.stream, payload.line);
-      }),
-    );
-    track(
-      subscribe("game:status", (status) => {
-        setRuntime({
-          status: status.state,
-          detail: status.detail,
-          pid: status.pid,
-          versionId: status.versionId,
-          windowVisible: status.windowVisible,
         });
-        if (status.state !== "preparing") {
-          setLaunchProgress(null);
-        }
-        if (status.state === "running") {
-          extensionRuntime.notifyGameLaunch(status);
-        }
-        if (status.state === "running" && status.windowVisible !== false && isDesktop) {
-          const vis = activeVisibilityRef.current;
-          if (vis === "close") {
+
+        subCtx.on("backend/install-progress", (incoming) => {
+          const prev = latestProgressRef.current;
+          let progress = incoming;
+          if (
+            prev &&
+            prev.versionId === incoming.versionId &&
+            incoming.stage !== "done"
+          ) {
+            const prevPct =
+              prev.total > 0 ? Math.round((prev.done / prev.total) * 100) : 0;
+            const nextPct =
+              incoming.total > 0 ? Math.round((incoming.done / incoming.total) * 100) : 0;
+            const clampedDone =
+              incoming.total === 100
+                ? Math.max(prev.total === 100 ? prev.done : prevPct, nextPct)
+                : incoming.done;
+            const prevTotalBytes = prev.totalBytes ?? 0;
+            const nextTotalBytes = incoming.totalBytes ?? 0;
+            const clampedTotalBytes = Math.max(prevTotalBytes, nextTotalBytes);
+            const prevDlBytes = prev.downloadedBytes ?? 0;
+            const nextDlBytes = incoming.downloadedBytes ?? 0;
+            const clampedDlBytes =
+              clampedTotalBytes > 0
+                ? Math.min(clampedTotalBytes, Math.max(prevDlBytes, nextDlBytes))
+                : Math.max(prevDlBytes, nextDlBytes);
+            progress = {
+              ...incoming,
+              done: clampedDone,
+              downloadedBytes: clampedDlBytes,
+              totalBytes: clampedTotalBytes,
+            };
+          }
+          latestProgressRef.current = progress;
+          queuedProgress = progress;
+
+          const speed = progress.speedBps ?? 0;
+          const detailKey = `${progress.stage}:${progress.detail}`;
+          if (progress.detail && detailKey !== lastDetailRef.current) {
+            lastDetailRef.current = detailKey;
+            queuedFileAdditions.unshift({
+              id: ++fileEventId.current,
+              time: timeNow(),
+              versionId: progress.versionId,
+              stage: progress.stage,
+              detail: progress.detail,
+              speedBps: speed,
+              status: "active",
+            });
+          }
+
+          if (progress.fileLogs && progress.fileLogs.length > 0) {
+            for (let i = 0; i < progress.fileLogs.length; i += 1) {
+              const log = progress.fileLogs[i];
+              queuedCompletedKeys.add(`${log.stage}:${log.file}`);
+              queuedFileAdditions.unshift({
+                id: ++fileEventId.current,
+                time: timeNow(),
+                versionId: progress.versionId,
+                stage: log.stage,
+                detail: log.file,
+                speedBps:
+                  log.elapsedMs > 0
+                    ? Math.round((log.bytes * 1000) / log.elapsedMs)
+                    : 0,
+                status: log.status,
+                bytes: log.bytes,
+                totalBytes: log.totalBytes,
+                threads: log.threads,
+                elapsedMs: log.elapsedMs,
+                error: log.error,
+              });
+            }
+            if (queuedFileAdditions.length > MAX_FILE_EVENTS) {
+              queuedFileAdditions.length = MAX_FILE_EVENTS;
+            }
+          }
+
+          if (progress.stage === "done" || progress.stage === "error") {
+            if (progressRaf !== null) {
+              window.cancelAnimationFrame(progressRaf);
+              progressRaf = null;
+            }
+            flushQueuedProgress();
+          } else if (progressRaf === null) {
+            progressRaf = window.requestAnimationFrame(flushQueuedProgress);
+          }
+        });
+
+        subCtx.on("backend/game-log", (payload) => {
+          pushLog(payload.stream, payload.line);
+        });
+
+        subCtx.on("backend/game-status", (status) => {
+          setRuntime({
+            status: status.state,
+            detail: status.detail,
+            pid: status.pid,
+            versionId: status.versionId,
+            windowVisible: status.windowVisible,
+          });
+          if (status.state !== "preparing") {
+            setLaunchProgress(null);
+          }
+          if (status.state === "running" && status.windowVisible !== false && isDesktop) {
+            const vis = activeVisibilityRef.current;
+            if (vis === "close") {
+              try {
+                void getCurrentWindow().close();
+              } catch {}
+            } else if (vis === "hide") {
+              try {
+                void getCurrentWindow().hide();
+              } catch {}
+            }
+          } else if (status.state === "idle" && isDesktop && activeVisibilityRef.current === "hide") {
             try {
-              void getCurrentWindow().close();
-            } catch {}
-          } else if (vis === "hide") {
-            try {
-              void getCurrentWindow().hide();
+              const win = getCurrentWindow();
+              void win.show();
+              void win.setFocus();
             } catch {}
           }
-        } else if (status.state === "idle" && isDesktop && activeVisibilityRef.current === "hide") {
-          try {
-            const win = getCurrentWindow();
-            void win.show();
-            void win.setFocus();
-          } catch {}
-        }
-      }),
-    );
-    track(
-      subscribe("game:exit", (payload) => {
-        setLaunchProgress(null);
-        extensionRuntime.notifyGameExit(payload);
-        if (isDesktop && activeVisibilityRef.current === "hide") {
-          try {
-            const win = getCurrentWindow();
-            void win.show();
-            void win.setFocus();
-          } catch {}
-        }
-        if (payload.code !== null && payload.code !== 0) {
-          const detail = payload.detail?.trim();
-          const logPath = payload.logPath?.trim();
-          const extra = [
-            detail || null,
-            logPath ? `启动日志：${logPath}` : null,
-          ]
-            .filter(Boolean)
-            .join("\n");
-          pushToast(
-            "error",
-            "游戏异常退出",
-            `进程返回代码 ${payload.code}。${extra ? `\n${extra}` : "查看运行日志定位问题。"}`,
-          );
-          pushLog(
-            "cobble",
-            `游戏返回代码 ${payload.code}${logPath ? `，完整日志：${logPath}` : ""}`,
-          );
-        }
-        void refreshInstalled();
-      }),
-    );
+        });
 
-        track(
-      subscribe("multiplayer:install", (state) => {
-        applyBackgroundTask(state);
-      }),
-    );
-    track(
-      subscribe("content:progress", (payload) => {
-        applyContentProgress(payload);
-        if (payload.stage === "downloading") {
-          beginDownloadNavigation(`content:${payload.id}`);
-        } else {
-          endDownloadNavigation(`content:${payload.id}`);
-        }
-      }),
-    );
+        subCtx.on("backend/game-exit", (payload) => {
+          setLaunchProgress(null);
+          if (isDesktop && activeVisibilityRef.current === "hide") {
+            try {
+              const win = getCurrentWindow();
+              void win.show();
+              void win.setFocus();
+            } catch {}
+          }
+          if (payload.code !== null && payload.code !== 0) {
+            const detail = payload.detail?.trim();
+            const logPath = payload.logPath?.trim();
+            const extra = [
+              detail || null,
+              logPath ? `启动日志：${logPath}` : null,
+            ]
+              .filter(Boolean)
+              .join("\n");
+            pushToast(
+              "error",
+              "游戏异常退出",
+              `进程返回代码 ${payload.code}。${extra ? `\n${extra}` : "查看运行日志定位问题。"}`,
+            );
+            pushLog(
+              "cobble",
+              `游戏返回代码 ${payload.code}${logPath ? `，完整日志：${logPath}` : ""}`,
+            );
+          }
+          void refreshInstalled();
+        });
+
+        subCtx.on("backend/multiplayer-install", (state) => {
+          applyBackgroundTask(state);
+        });
+
+        subCtx.on("backend/content-progress", (payload) => {
+          applyContentProgress(payload);
+          if (payload.stage === "downloading") {
+            beginDownloadNavigation(`content:${payload.id}`);
+          } else {
+            endDownloadNavigation(`content:${payload.id}`);
+          }
+        });
+      },
+    });
 
     return () => {
-      disposed = true;
-      cleanups.forEach((cleanup) => cleanup());
+      scope.dispose();
     };
   }, [
     applyBackgroundTask,
     beginDownloadNavigation,
+    ctx,
     endDownloadNavigation,
     pushLog,
     pushToast,
