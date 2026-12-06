@@ -1,16 +1,16 @@
 import { Context } from "@cordisjs/core";
-import { BackendService } from "./services/backend";
-import { ExtensionService } from "./services/extensions";
-import { NotifyService } from "./services/notify";
-import { SettingsService } from "./services/settings";
-import { ThemeService } from "./services/theme";
+import { BackendService } from "./services/backend.ts";
+import { ExtensionService } from "./services/extensions.ts";
+import { NotifyService } from "./services/notify.ts";
+import { SettingsService } from "./services/settings.ts";
+import { ThemeService } from "./services/theme.ts";
 
-export * from "./types";
-export { BackendService } from "./services/backend";
-export { ExtensionService } from "./services/extensions";
-export { NotifyService, type NotifySink } from "./services/notify";
-export { SettingsService, type SettingsUpdater } from "./services/settings";
-export { ThemeService } from "./services/theme";
+export * from "./types.ts";
+export { BackendService } from "./services/backend.ts";
+export { ExtensionService } from "./services/extensions.ts";
+export { NotifyService, type NotifySink } from "./services/notify.ts";
+export { SettingsService, type SettingsUpdater } from "./services/settings.ts";
+export { ThemeService } from "./services/theme.ts";
 
 /**
  * Builds a fresh Cordis microkernel Context and registers all core launcher

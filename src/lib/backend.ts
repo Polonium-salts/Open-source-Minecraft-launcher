@@ -1,10 +1,10 @@
-import { invoke, isDesktop, listen } from "./desktop";
-export { isDesktop } from "./desktop";
+import { invoke, isDesktop, listen } from "./desktop.ts";
+export { isDesktop } from "./desktop.ts";
 
-let demoModulePromise: Promise<typeof import("./demo")> | null = null;
-function loadDemo(): Promise<typeof import("./demo")> {
+let demoModulePromise: Promise<typeof import("./demo.ts")> | null = null;
+function loadDemo(): Promise<typeof import("./demo.ts")> {
   if (!demoModulePromise) {
-    demoModulePromise = import("./demo");
+    demoModulePromise = import("./demo.ts");
   }
   return demoModulePromise;
 }

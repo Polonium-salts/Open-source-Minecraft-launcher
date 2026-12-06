@@ -9,18 +9,20 @@
 Java 版 × 基岩版 · 一个应用全搞定
 
 <p>
-  <a href="https://github.com/Cerlesse-studio/Open-source-Minecraft-launcher/releases"><img alt="Version" src="https://img.shields.io/badge/version-0.1.9-2EA043?style=for-the-badge" /></a>
-  <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-MIT-3DA639?style=for-the-badge" /></a>
+  <a href="https://github.com/Cerlesse-studio/Open-source-Minecraft-launcher/releases"><img alt="Version" src="https://img.shields.io/badge/version-index%200.2.1-2EA043?style=for-the-badge" /></a>
+  <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-GPL--3.0-3DA639?style=for-the-badge" /></a>
   <a href="https://github.com/Cerlesse-studio/Open-source-Minecraft-launcher/stargazers"><img alt="Stars" src="https://img.shields.io/github/stars/Cerlesse-studio/Open-source-Minecraft-launcher?style=for-the-badge&color=F5B400" /></a>
 </p>
 
 <p>
   <img alt="Electron" src="https://img.shields.io/badge/Electron-22-47848F?style=flat-square&logo=electron&logoColor=white" />
   <img alt="Rust" src="https://img.shields.io/badge/Rust-2024-000000?style=flat-square&logo=rust&logoColor=white" />
+  <img alt="Astro" src="https://img.shields.io/badge/Astro-7-FF5D01?style=flat-square&logo=astro&logoColor=white" />
   <img alt="React" src="https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react&logoColor=black" />
+  <img alt="Cordis" src="https://img.shields.io/badge/Cordis-3-5546FF?style=flat-square" />
   <img alt="TypeScript" src="https://img.shields.io/badge/TypeScript-6-3178C6?style=flat-square&logo=typescript&logoColor=white" />
-  <img alt="Vite" src="https://img.shields.io/badge/Vite-8-646CFF?style=flat-square&logo=vite&logoColor=white" />
   <img alt="Tailwind" src="https://img.shields.io/badge/Tailwind-4-06B6D4?style=flat-square&logo=tailwindcss&logoColor=white" />
+  <img alt="DaisyUI" src="https://img.shields.io/badge/DaisyUI-5-5A0EF8?style=flat-square&logo=daisyui&logoColor=white" />
 </p>
 
 <p>
@@ -36,7 +38,31 @@ Java 版 × 基岩版 · 一个应用全搞定
 ---
 
 > [!TIP]
-> **0.1.9 重点更新**：统一下载引擎（rayburst 架构分层 + PCL2 语义 `NetFile` / `NetState` 任务状态机）、取消下载自动清理（暂停保留断点）、Linux 兼容与权限修复、桌面壳性能优化。bug 修复清单见下方 [🐞 0.1.9 修复](#-019-修复)；完整变更分析见 [docs/changelog-0.1.8-0.1.9.md](docs/changelog-0.1.8-0.1.9.md)。
+> **index 0.2.1 重点更新**：全面转向 **Cordis 微内核插件化架构** 与 **Astro 7 + DaisyUI 5 性能重构**，同时大幅增强 Rust 分片下载引擎与 Electron 桌面壳运行时性能；保留全部原有打包命令（`npm run package*` / `npm run electron:build*`）。
+
+## 🔌 index 0.2.1：插件化与性能提升
+
+### 🧩 Cordis 微内核插件化架构
+
+| 改进项 | 实现方式与收益 |
+| :-- | :-- |
+| **核心服务插件化（DI）** | 引入 [`@cordisjs/core`](https://cordis.js.org) 微内核（`src/core/`），将 `settings`、`theme`、`notify`、`backend`、`extensions` 五大核心能力拆分为声明式依赖注入插件，按依赖拓扑有序启停，解耦顶层组件状态。 |
+| **扩展 `ForkScope` 隔离** | 每个已启用扩展都运行在独立的 Cordis `ForkScope` 中；停用、重载或关闭「开发者选项 → 启用扩展功能」总开关时，自动 `dispose()` 清理全部事件监听、副作用与 WASM 实例，杜绝监听器堆积与内存泄漏。 |
+| **受控事件桥接（`ctx`）** | 扩展后台脚本在兼容 `launcher.*` 与 `chrome.*` API 之外，可直接通过受控 `ctx.on` / `ctx.effect` 订阅核心生命周期事件（如 `game/launch`、`game/exit`、`settings/change`），卸载时自动解绑。 |
+| **统一通知与 IPC 事件总线** | `BackendService` 将 Electron / Rust 底层事件统一桥接为强类型 Cordis 事件，组件通过 `useCordis` / `useService` / `useCordisEvent` 按需订阅，卸载即自动释放。 |
+
+### ⚡ 性能与体积优化
+
+| 优化维度 | 具体措施与效果 |
+| :-- | :-- |
+| **Astro 7 静态壳 + 轻量 UI 体系** | 从纯 SPA 迁移至 **Astro 7 静态壳 + React 19 Islands**，移除重型 `radix-ui` 依赖，改用 **DaisyUI 5 + 轻量原生菜单原语**（`menu-primitives.tsx`），减少前端运行态包体积与组件树开销。 |
+| **构建期 CSS 兼容降级（零运行时开销）** | 新增 `chromium108CssCompatPlugin`（`src/lib/cssCompat.ts`），在构建期静态转换 Tailwind v4 / DaisyUI v5 的 `oklch()` / `oklab()` / `color-mix()`，兼容 Electron 22（Chromium 108）且不增加任何客户端运行负担。 |
+| **细粒度分块与主题节流** | `astro.config.mjs` 将 `vendor-react`、`vendor-ui`、`vendor-icons` 拆分缓存；`ThemeService` 通过 `requestAnimationFrame` 合并高频主题变更，`SettingsService` 采用 200ms 防抖落盘，避免连续重排与磁盘抖动。 |
+| **Rust 并发下载引擎升级** | 重构 `src-tauri/src/download/` 的分段调度（`segments.rs`）、断点续传（`resume.rs`）、完整性校验（`verify.rs`）与结构化错误分类，提升大文件并发吞吐并在取消时彻底释放句柄与临时分片。 |
+| **Electron IPC 合并与三层裁剪** | 高频 `core:event` 按 16ms 窗口批量合并为 `core:events` 防止日志洪峰卡顿界面；结合 L1 打包裁剪（精简语言包与冗余库）、L2 Fuse 加固与 L3 源码级 GN 裁剪配置压缩体积与内存占用。 |
+
+> [!NOTE]
+> 此前 **0.1.9** 变更分析见 [docs/changelog-0.1.8-0.1.9.md](docs/changelog-0.1.8-0.1.9.md) 与下方 [🐞 0.1.9 修复](#-019-修复)。
 
 ## 🐞 0.1.9 修复
 
@@ -135,7 +161,7 @@ Java 版 × 基岩版 · 一个应用全搞定
 <a href="https://github.com/Cerlesse-studio/Open-source-Minecraft-launcher/releases"><img alt="Download" src="https://img.shields.io/badge/前往%20Releases%20下载-2EA043?style=for-the-badge&logo=github&logoColor=white" /></a>
 
 > [!NOTE]
-> 当前源码版本为 **0.1.4**。GitHub Releases 的安装包可能滞后于仓库代码；以 Releases 页面实际提供的版本为准，或按下方方式从源码构建。
+> 当前源码版本为 **index 0.2.1**（包清单版本 `0.2.1`）。GitHub Releases 的安装包可能滞后于仓库代码；以 Releases 页面实际提供的版本为准，或按下方方式从源码构建。
 >
 > Windows 10 / 11 无需安装 WebView2；Electron 自带 Chromium。暂不支持 Windows 7 / 8 / 8.1。
 >
@@ -166,7 +192,7 @@ npm run package:linux    # Linux：AppImage
 npm run package:ota      # 只重建 OTA 清单与校验文件
 ```
 
-产物位于 `release/v<版本>/`，包含带版本号的安装包、`latest*.yml`、`latest.json` 与 `SHA256SUMS.txt`。将整个目录上传到同名 GitHub Release（如 `v0.1.4`）即可用于 OTA 更新。
+产物位于 `release/v<版本>/`，包含带版本号的安装包、`latest*.yml`、`latest.json` 与 `SHA256SUMS.txt`。将整个目录上传到同名 GitHub Release（如 `v0.2.1`）即可用于 OTA 更新。
 
 > 安装包会内嵌 Rust 核心，macOS 打包还需要 Apple 工具链，因此 Windows / macOS / Linux 必须分别在对应系统上构建。`electron:build:*` 仍可用于本机快速打包；首次构建会编译全部 Rust 依赖，耗时会明显更长。
 
@@ -186,12 +212,12 @@ cargo run    --manifest-path src-tauri/Cargo.toml --example smoke -- 1.8.9
 
 ## 🧩 扩展系统
 
-扩展页面同时支持两种扩展，并安装到同一个目录：
+扩展系统基于 **Cordis 微内核插件化架构**（`src/core/services/extensions.ts`），每个扩展运行在独立的 `ForkScope` 隔离作用域中；同时支持两种扩展格式，并安装到同一个目录：
 
-- **启动器原生格式**：`manifest.json` + 可选 `background.js` + 可选 `plugin.wasm`（Rust/WASM 协处理器），可提供 `popup.html` 或独立标签页。
+- **启动器原生格式**：`manifest.json` + 可选 `background.js` + 可选 `plugin.wasm`（Rust/WASM 协处理器），可提供 `popup.html` 或独立标签页，并支持通过受控 `ctx.on` / `ctx.effect` 直接接入 Cordis 生命周期。
 - **Chrome 扩展格式**：Manifest V2 / V3；读取 `action.default_popup` / `browser_action.default_popup`、`background.service_worker` / `background.scripts`、`_locales` 等字段，提供 `chrome.storage`、`chrome.runtime` 消息、`chrome.notifications` 与 `chrome.i18n` 常用子集。
 
-支持安装 `.zip` / `.crx`、载入已解压目录、生成内置示例、启用 / 停用、导出 ZIP 与卸载；扩展控制台会记录后台脚本 `console` 输出、消息处理与 Rust 调用。
+支持安装 `.zip` / `.crx`、载入已解压目录、生成内置示例、启用 / 停用、导出 ZIP 与卸载；停用、重载或关闭开发者总开关时会自动 `dispose()` 对应 `ForkScope`，释放全部事件监听器与 WASM 实例。扩展控制台会记录后台脚本 `console` 输出、消息处理与 Rust 调用。
 
 - 安装位置：`<游戏目录>/extensions/`（未配置游戏目录时为 `~/.cobble/extensions/`）。
 - **安全边界**：扩展在启动器界面进程里执行 JavaScript，**不是浏览器级沙箱**；`.crx` 只剥离容器头，不校验 Chrome 签名链。请只安装可信来源的扩展。
@@ -242,13 +268,14 @@ cargo run    --manifest-path src-tauri/Cargo.toml --example smoke -- 1.8.9
 
 ```mermaid
 flowchart LR
-    UI["React 19 + TypeScript<br/>界面 · i18n · 扩展 UI"] -->|Electron IPC| E["Electron 主进程<br/>窗口 · preload · 更新器"]
+    UI["Astro 7 + React 19 + DaisyUI 5<br/>静态壳 · Islands · i18n"] --> K["Cordis 微内核<br/>settings · theme · notify · backend · extensions"]
+    K -->|Electron IPC / 16ms 批量合并| E["Electron 主进程<br/>窗口 · preload · Fuse · 更新器"]
     E -->|line-delimited JSON over stdio| R["Rust 核心进程"]
-    R --> D["下载 / 镜像 / 校验"]
+    R --> D["分段并发下载 / 镜像 / 校验"]
     R --> G["Java · 基岩版启动"]
     R --> M["EasyTier P2P / 中继"]
     R --> C["Modrinth · CurseForge · MC百科"]
-    UI --> X["扩展运行时<br/>Chrome MV2/MV3 · Rust/WASM"]
+    K -->|独立 ForkScope 隔离| X["扩展运行时<br/>Chrome MV2/MV3 · Rust/WASM"]
     E --> U["自动更新<br/>GitHub Releases"]
 ```
 
@@ -257,12 +284,16 @@ flowchart LR
 
 | 路径 | 职责 |
 | :-- | :-- |
-| `src/` | React 界面、设置、i18n、扩展运行时与视图 |
-| `electron/` | Electron 主进程、preload、后台日志窗口、更新器与打包脚本 |
+| `src/core/` | Cordis 微内核入口、服务插件（`settings` / `theme` / `notify` / `backend` / `extensions`）与 React Hooks |
+| `src/` | Astro 页面入口、React 界面、DaisyUI 组件、i18n、扩展运行时与视图 |
+| `src/lib/cssCompat.ts` | 构建期 Chromium 108 CSS 兼容降级插件（`oklch` / `color-mix` 静态转换） |
+| `astro.config.mjs` | Astro 7 静态构建、Vite 分块与 CSS 兼容插件配置 |
+| `electron/` | Electron 主进程、preload、后台日志窗口、Fuse 加固、更新器与打包脚本 |
+| `src-tauri/src/download/` | 分片并发下载引擎、断点续传、校验与结构化错误分类 |
 | `src-tauri/src/minecraft.rs` | Java 版清单与启动 |
 | `src-tauri/src/loaders.rs` | 模组加载器安装 |
-| `src-tauri/src/net.rs` | 分片下载、镜像容灾与续传 |
-| `src-tauri/src/auth.rs` · `java.rs` | 微软账户与 Java 运行时 |
+| `src-tauri/src/net.rs` | 网络客户端、镜像容灾与下载入口 |
+| `src-tauri/src/auth.rs` · `java.rs` | 微软账户、LittleSkin 外置登录与 Java 运行时 |
 | `src-tauri/src/content.rs` | Modrinth / CurseForge 内容市场 |
 | `src-tauri/src/bedrock.rs` | Windows 基岩版、Linux BDS、macOS MCPELauncher |
 | `src-tauri/src/multiplayer.rs` | EasyTier P2P / 公益节点、局域网广播与房间资源 |
@@ -270,7 +301,7 @@ flowchart LR
 | `src-tauri/src/bridge.rs` | Electron ↔ Rust 的 stdio JSON 桥 |
 | `src-tauri/src/platform.rs` | 平台识别与系统兼容检查 |
 | `src/lib/i18n.ts` | 中英双语文案与语言切换 |
-| `src/lib/extensions.ts` | 扩展运行时与 `chrome.*` 兼容层 |
+| `src/lib/extensions.ts` | 扩展运行时、Cordis `ForkScope` 管理与 `chrome.*` 兼容层 |
 | `src/lib/multiplayerHealth.ts` | 房间健康监控 |
 | `docs/` | 官网、截图、扩展开发与联机网络文档 |
 
@@ -333,7 +364,7 @@ Windows 支持商店 / GDK / UWP 基岩版客户端与 BDS。Linux 支持 Mojang
 - **扩展不是安全沙箱**：只安装可信扩展；Chrome 扩展仅兼容常用 API 子集，没有 content script、tabs、网络拦截等网页能力。
 - **纯 P2P 依赖公网 IPv6**：公益节点模式需要第三方 EasyTier 节点，节点可用性与线路质量不由本项目保证。
 - **macOS / Linux 未完整真机回归**：Java 版、EasyTier 与 Linux BDS 已实现；macOS 无官方 BDS，Linux BDS 仅官方 `bin-linux`（Ubuntu x86_64）。
-- **预编译包可能滞后**：GitHub Releases 的版本可能落后于仓库 `0.1.4` 代码。
+- **预编译包可能滞后**：GitHub Releases 的版本可能落后于仓库 `index 0.2.1` 代码。
 - **未代码签名**：Windows / macOS 可能提示未知发布者或无法验证开发者。
 - **PCL2 主页为部分兼容**：无法还原的 XAML 元素会在主页标题旁标记，未支持的动作会提示「暂不支持」。
 

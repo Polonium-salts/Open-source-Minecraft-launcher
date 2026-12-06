@@ -833,7 +833,7 @@ fn get_system_info(app: AppHandle, state: State<'_, GameState>) -> Result<System
         arch: std::env::consts::ARCH.to_string(),
         java_installs,
         game_running,
-        launcher_version: env!("CARGO_PKG_VERSION").to_string(),
+        launcher_version: format!("index {}", env!("CARGO_PKG_VERSION")),
     })
 }
 

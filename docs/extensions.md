@@ -12,6 +12,7 @@
 - [Chrome 扩展兼容](#chrome-扩展兼容)
 - [chrome.* API 支持范围](#chrome-api-支持范围)
 - [启动器 API](#启动器-api)
+- [Cordis 微内核与 ForkScope 生命周期](#cordis-微内核与-forkscope-生命周期)
 - [示例：Chrome MV3 扩展](#示例chrome-mv3-扩展)
 - [示例：原生 Rust + JS 扩展](#示例原生-rust--js-扩展)
 - [调试](#调试)
@@ -177,6 +178,32 @@ const result = await launcher.rust.call("compute", { a: 1, b: 2 });
 
 WASM 导出函数按 `(a: i32, b: i32) => i32` 调用。后端 `execute_extension_rust` 目前只内置 `compute`（相加）、`multiply`（相乘）、`hash`（SHA-1）三个演示函数，其他名称会回退为相加；真正的扩展逻辑应编译进 `plugin.wasm`。
 
+## Cordis 微内核与 ForkScope 生命周期
+
+从 `index 0.2.1` 起，启动器核心服务与扩展宿主统一运行在 [`@cordisjs/core`](https://cordis.js.org) 微内核之上（`src/core/services/extensions.ts`）：
+
+- **独立 `ForkScope` 隔离**：每个激活的扩展都会以 `extension:<id>` 插件身份挂载到独立的 Cordis `ForkScope`。扩展被停用、重新加载，或关闭「设置 → 开发者选项 → 启用扩展功能」总开关时，宿主会调用对应作用域的 `dispose()`，自动注销该扩展的全部事件监听、清理副作用并释放已加载的 WASM 实例，避免重复注册监听器导致的内存与 CPU 开销。
+- **受控 `ctx` 事件桥接**：除 `launcher` 与 `chrome` 全局对象外，后台脚本还会收到受控的 `ctx` 对象，可直接接入 Cordis 生命周期：
+
+```js
+// 订阅启动器核心事件（扩展停用或重载时自动解绑）
+ctx.on("game/launch", (status) => {
+  console.log("游戏启动:", status.versionId);
+});
+
+ctx.on("game/exit", (payload) => {
+  console.log("游戏退出:", payload.code);
+});
+
+// 注册清理回调（会在 ForkScope dispose 时自动执行）
+ctx.effect(() => {
+  const timer = setInterval(() => console.log("heartbeat"), 30_000);
+  return () => clearInterval(timer);
+});
+```
+
+- **性能建议**：定时轮询、长连接或自定义监听器请统一通过 `ctx.on` / `ctx.effect` 注册，以便宿主在停用/重载时一次性回收资源；高频计算逻辑优先编译为 `plugin.wasm` 执行，避免阻塞主界面渲染帧。
+
 ## 示例：Chrome MV3 扩展
 
 目录：
@@ -273,7 +300,7 @@ document.getElementById("ping").addEventListener("click", async () => {
 1. 打开扩展页面的「控制台」，后台脚本的 `console.log` / `warn` / `error`、WASM 初始化、消息处理和 Rust 调用会按扩展 ID 记录在这里。
 2. 弹窗内的错误会显示在弹窗自身；扩展页面不会捕获 iframe 的异常。
 3. 「测试 Rust 模块」会优先调用 `compute` 的 WASM 导出，没有时再走后端演示分派器。
-4. 修改扩展文件后点刷新会重新扫描；后台脚本会再次执行。由于没有真正的 Service Worker 生命周期，重复执行可能重复注册监听器，开发时请留意日志。
+4. 修改扩展文件后点刷新会重新扫描；宿主会先 `dispose()` 旧的 Cordis `ForkScope` 再重新执行后台脚本。通过 `ctx.on` / `ctx.effect` 注册的资源会自动清理，但若直接操作全局 `window` 监听器或未托管的 `setInterval`，仍需自行注意防重。
 
 ## 限制与安全边界
 

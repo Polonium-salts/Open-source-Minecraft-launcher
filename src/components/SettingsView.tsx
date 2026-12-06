@@ -3146,7 +3146,12 @@ export function SettingsView({
                     <p className="text-[12px] font-medium text-foreground">
                       当前版本{" "}
                       <span className="font-mono">
-                        v{updateInfo?.currentVersion ?? systemInfo?.launcherVersion ?? "0.1.9"}
+                        {systemInfo?.launcherVersion ??
+                          (updateInfo?.currentVersion
+                            ? updateInfo.currentVersion.startsWith("index ")
+                              ? updateInfo.currentVersion
+                              : `index ${updateInfo.currentVersion}`
+                            : "index 0.2.1")}
                       </span>
                       {updateInfo?.available && updateInfo.latestVersion ? (
                         <span className="ml-2 font-mono text-[11px] text-primary">
@@ -3352,7 +3357,7 @@ export function SettingsView({
                 <div className="flex items-center justify-between rounded-lg border border-border/50 bg-muted/15 p-2.5">
                   <span className="text-[11.5px] text-muted-foreground">名称与版本</span>
                   <span className="font-mono text-[12px] font-medium text-foreground">
-                    Open-source-Minecraft-launcher v{systemInfo?.launcherVersion ?? "0.1.9"}
+                    Open-source-Minecraft-launcher {systemInfo?.launcherVersion ?? "index 0.2.1"}
                   </span>
                 </div>
 
@@ -3575,7 +3580,7 @@ export function SettingsView({
 
       <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-border/50 pt-4 text-[10px] text-muted-foreground/60">
         <span className="font-mono">
-          Open-source-Minecraft-launcher {systemInfo?.launcherVersion ?? "0.1.9"}
+          Open-source-Minecraft-launcher {systemInfo?.launcherVersion ?? "index 0.2.1"}
         </span>
         <span>MIT License</span>
       </footer>

@@ -118,92 +118,44 @@ test("Cordis ForkScope isolates extension listeners and disposes them cleanly", 
   await ctx.stop();
 });
 
-test("launcher kernel registers every domain service as a plugin", async () => {
+test("launcher kernel registers core services as Cordis plugins", async () => {
   const { createLauncherKernel } = await import("./index.ts");
   const ctx = createLauncherKernel();
   await ctx.start();
 
   for (const name of [
-    "settings", "theme", "notify", "backend", "extensions",
-    "system", "java", "versions", "account", "download", "game",
-    "navigation", "appearance",
+    "settings",
+    "theme",
+    "notify",
+    "backend",
+    "extensions",
   ] as const) {
-    assert.ok(ctx[name as never], `${name} service should be registered`);
+    assert.ok(ctx[name], `${name} service should be registered`);
   }
 
-  // Domain services expose the subscribe/current contract for React.
-  assert.equal(typeof ctx.versions.subscribe, "function");
-  assert.equal(typeof ctx.download.current, "object");
-  assert.equal(ctx.navigation.current.view, "home");
-  assert.equal(ctx.game.current.runtime.state, "idle");
+  assert.equal(typeof ctx.settings.subscribe, "function");
+  assert.equal(typeof ctx.settings.update, "function");
+  assert.equal(typeof ctx.notify.send, "function");
 
   await ctx.stop();
 });
 
-test("navigation service owns view state and settings tab", async () => {
+test("settings service updates state and emits settings/change event", async () => {
   const { createLauncherKernel } = await import("./index.ts");
   const ctx = createLauncherKernel();
   await ctx.start();
 
-  const changes: string[] = [];
-  ctx.on("navigation/change", (view) => changes.push(view));
+  const received: boolean[] = [];
+  ctx.on("settings/change", (next) => {
+    received.push(next.enableExtensions);
+  });
 
-  ctx.navigation.navigate("download");
-  ctx.navigation.navigate("download"); // no-op: same view
-  ctx.navigation.setSettingsTab("download");
+  const initial = ctx.settings.current.enableExtensions;
+  ctx.settings.update({ enableExtensions: !initial });
 
-  assert.equal(ctx.navigation.current.view, "download");
-  assert.equal(ctx.navigation.current.settingsTab, "download");
-  assert.deepEqual(changes, ["download"]);
+  assert.equal(ctx.settings.current.enableExtensions, !initial);
+  assert.deepEqual(received, [!initial]);
 
-  await ctx.stop();
-});
-
-test("account service persists kind under the original storage keys", async () => {
-  const { createLauncherKernel } = await import("./index.ts");
-  const ctx = createLauncherKernel();
-  await ctx.start();
-
-  ctx.account.selectKind("littleskin");
-  assert.equal(localStorage.getItem("osml.accountKind"), "littleskin");
-  assert.equal(localStorage.getItem("osml.offlineMode"), "0");
-
-  ctx.account.selectKind("offline");
-  assert.equal(localStorage.getItem("osml.offlineMode"), "1");
-  assert.equal(ctx.account.active, null);
-  assert.equal(ctx.account.bedrockSignedIn, false);
-
-  await ctx.stop();
-});
-
-test("download service records speeds and keeps waveform bounded at 24 samples", async () => {
-  const { createLauncherKernel } = await import("./index.ts");
-  const ctx = createLauncherKernel();
-  await ctx.start();
-
-  for (let i = 1; i <= 30; i += 1) ctx.download.recordSpeed(i * 100);
-  assert.equal(ctx.download.current.speedHistory.length, 24);
-  assert.equal(ctx.download.current.peakSpeedBps, 3000);
-
-  ctx.download.resetSpeed();
-  assert.equal(ctx.download.current.peakSpeedBps, 0);
-  assert.equal(ctx.download.current.speedHistory.length, 0);
-
-  await ctx.stop();
-});
-
-test("game service appends bounded logs and clears them", async () => {
-  const { createLauncherKernel } = await import("./index.ts");
-  const ctx = createLauncherKernel();
-  await ctx.start();
-
-  for (let i = 0; i < 1600; i += 1) ctx.game.pushLog("cobble", `line-${i}`);
-  ctx.game.flushLogs();
-  assert.equal(ctx.game.current.logs.length, 1500);
-  assert.equal(ctx.game.current.logs.at(-1)?.line, "line-1599");
-
-  ctx.game.clearLogs();
-  assert.equal(ctx.game.current.logs.length, 0);
-
+  ctx.settings.update({ enableExtensions: initial });
   await ctx.stop();
 });

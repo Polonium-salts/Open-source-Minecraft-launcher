@@ -13,7 +13,7 @@ interface LauncherBridge {
   onResized(handler: () => void): () => void;
 }
 declare global { interface Window { launcher?: LauncherBridge } }
-export const isDesktop = Boolean(window.launcher);
+export const isDesktop = typeof window !== "undefined" && Boolean(window.launcher);
 export function invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> {
   if (!window.launcher) return Promise.reject(new Error('桌面核心不可用'));
   return window.launcher.invoke<T>(command, args).catch((error: unknown) => {
