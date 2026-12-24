@@ -2,6 +2,22 @@
 
 use serde::{Serialize, de::DeserializeOwned};
 use std::fs;
+use std::io::Write;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Keep the old file intact when a write fails, including on locked Windows files.
+pub fn replace_file(path: &Path, write: impl FnOnce(&mut fs::File) -> std::io::Result<()>) -> Result<(), String> {
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    let tmp = path.with_file_name(format!(".osml-{}-{}.tmp", std::process::id(), SEQUENCE.fetch_add(1, Ordering::Relaxed)));
+    let mut file = fs::File::create_new(&tmp).map_err(|e| format!("创建临时文件失败 {e}"))?;
+    let result = write(&mut file).and_then(|_| file.sync_all());
+    drop(file);
+    if let Err(error) = result.and_then(|_| fs::rename(&tmp, path)) {
+        let _ = fs::remove_file(tmp);
+        return Err(format!("写入 {} 失败 {error}", path.display()));
+    }
+    Ok(())
+}
 use std::path::Path;
 
 /// Atomically writes `value` as pretty JSON to `path` via a temporary sibling file
@@ -14,29 +30,7 @@ pub fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<(), Str
     let json = serde_json::to_string_pretty(value)
         .map_err(|e| format!("序列化 JSON 失败: {e}"))?;
 
-    let file_name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("data.json");
-    let tmp_name = format!(".{file_name}.tmp.{}", std::process::id());
-    let tmp_path = path.with_file_name(tmp_name);
-
-    fs::write(&tmp_path, json.as_bytes())
-        .map_err(|e| format!("写入临时文件 {} 失败: {e}", tmp_path.display()))?;
-
-    if let Err(e) = fs::rename(&tmp_path, path) {
-        // On Windows, fs::rename may fail if destination exists on older filesystems/locks;
-        // try removing destination only after temp file is safely written, then rename.
-        if path.exists() {
-            let _ = fs::remove_file(path);
-            if fs::rename(&tmp_path, path).is_ok() {
-                return Ok(());
-            }
-        }
-        let _ = fs::remove_file(&tmp_path);
-        return Err(format!("替换文件 {} 失败: {e}", path.display()));
-    }
-    Ok(())
+    replace_file(path, |file| file.write_all(json.as_bytes()))
 }
 
 /// Reads and deserializes JSON from `path`. Returns `Ok(None)` if the file does not exist.
@@ -53,6 +47,17 @@ pub fn read_json_opt<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, Stri
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn failed_replacement_keeps_previous_file() {
+        let dir = crate::storage::test_tmp_dir("atomic-fail");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        std::fs::write(&path, b"old").unwrap();
+        assert!(super::replace_file(&path, |_| Err(std::io::Error::other("interrupted"))).is_err());
+        assert_eq!(std::fs::read(path).unwrap(), b"old");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     use super::*;
     use serde::{Deserialize, Serialize};
 

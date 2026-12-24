@@ -133,8 +133,9 @@ pub fn is_dir_writable(dir: &Path) -> bool {
         return false;
     }
     let probe = dir.join(format!(".osml-write-probe-{}", std::process::id()));
-    match fs::write(&probe, b"ok") {
-        Ok(()) => {
+    match fs::File::create_new(&probe) {
+        Ok(file) => {
+            drop(file);
             let _ = fs::remove_file(&probe);
             true
         }
@@ -187,8 +188,9 @@ pub fn check_directory_access(path: &Path) -> DirectoryPermissionReport {
                 return false;
             }
             let probe = target.join(format!(".osml-perm-probe-{}", std::process::id()));
-            match fs::write(&probe, b"ok") {
-                Ok(()) => {
+            match fs::File::create_new(&probe) {
+                Ok(file) => {
+                    drop(file);
                     let _ = fs::remove_file(&probe);
                     true
                 }

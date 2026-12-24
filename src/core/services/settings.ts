@@ -18,8 +18,7 @@ export class SettingsService extends Service {
 
   constructor(ctx: Context) {
     super(ctx, "settings", true);
-    this._current =
-      typeof window !== "undefined" ? loadSettings() : loadSettings();
+    this._current = loadSettings();
   }
 
   get current(): LauncherSettings {
@@ -72,6 +71,12 @@ export class SettingsService extends Service {
     for (const listener of this.listeners) {
       listener(this._current);
     }
+  }
+
+  async reload() {
+    const previous = this._current;
+    const hydrated = await hydrateSettingsFromDisk();
+    if (hydrated && previous === this._current) this.update(hydrated);
   }
 
   protected override start(): void {

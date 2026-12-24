@@ -20,7 +20,7 @@ interface SubMenuContextValue {
 const SubMenuContext = React.createContext<SubMenuContextValue | null>(null);
 
 export const MENU_SURFACE_CLASSES =
-  "menu menu-sm z-50 min-w-[8rem] overflow-x-hidden overflow-y-auto rounded-box border border-base-300 bg-base-200 p-1.5 text-base-content shadow-lg outline-none";
+  "flex flex-col gap-0.5 z-50 min-w-[8rem] overflow-x-hidden overflow-y-auto rounded-box border border-base-300 bg-popover p-1.5 text-base-content shadow-lg outline-none";
 
 export function clampFloatingPoint(
   x: number,

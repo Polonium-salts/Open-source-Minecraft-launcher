@@ -242,6 +242,8 @@ fn set_download_speed_limit(bytes_per_second: Option<u64>) {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DownloadStats {
+    pub transferred_bytes: u64,
+    pub recent_tasks: Vec<download::LoaderTaskView>,
     pub speed_limit_bps: Option<u64>,
     pub active_threads: u32,
     pub thread_limit: u32,
@@ -256,6 +258,8 @@ fn get_download_stats() -> DownloadStats {
         active_threads: download::active_threads(),
         thread_limit: download::thread_limit(),
         speed_limit_low_bps: download::NET_TASK_SPEED_LIMIT_LOW,
+        transferred_bytes: download::limit::transferred_bytes(),
+        recent_tasks: download::task::recent_task_views(),
         active_tasks: download::active_task_views(),
     }
 }
@@ -2416,6 +2420,7 @@ fn import_bedrock_pack_file(
 }
 
 fn get_java_mods(
+    isolation: Option<String>,
     app: AppHandle,
     version_id: String,
     root: Option<String>,
@@ -2424,10 +2429,12 @@ fn get_java_mods(
         Some(s) => PathBuf::from(s),
         None => default_root(&app)?,
     };
-    minecraft::get_java_mods(&p, &version_id)
+    minecraft::safe_version_id(&version_id)?;
+    minecraft::get_java_mods(&p, &version_id, isolation.as_deref())
 }
 
 fn toggle_java_mod(
+    isolation: Option<String>,
     app: AppHandle,
     version_id: String,
     file_name: String,
@@ -2438,10 +2445,12 @@ fn toggle_java_mod(
         Some(s) => PathBuf::from(s),
         None => default_root(&app)?,
     };
-    minecraft::toggle_java_mod(&p, &version_id, &file_name, enabled)
+    minecraft::safe_version_id(&version_id)?;
+    minecraft::toggle_java_mod(&p, &version_id, &file_name, enabled, isolation.as_deref())
 }
 
 fn delete_java_mod(
+    isolation: Option<String>,
     app: AppHandle,
     version_id: String,
     file_name: String,
@@ -2451,10 +2460,12 @@ fn delete_java_mod(
         Some(s) => PathBuf::from(s),
         None => default_root(&app)?,
     };
-    minecraft::delete_java_mod(&p, &version_id, &file_name)
+    minecraft::safe_version_id(&version_id)?;
+    minecraft::delete_java_mod(&p, &version_id, &file_name, isolation.as_deref())
 }
 
 fn install_java_mod_file(
+    isolation: Option<String>,
     app: AppHandle,
     version_id: String,
     file_path: String,
@@ -2464,7 +2475,8 @@ fn install_java_mod_file(
         Some(s) => PathBuf::from(s),
         None => default_root(&app)?,
     };
-    minecraft::install_java_mod_file(&p, &version_id, std::path::Path::new(&file_path))
+    minecraft::safe_version_id(&version_id)?;
+    minecraft::install_java_mod_file(&p, &version_id, std::path::Path::new(&file_path), isolation.as_deref())
 }
 
 fn get_java_resource_packs(

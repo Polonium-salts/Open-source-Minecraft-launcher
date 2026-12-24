@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useGameDir } from "./useGameDir";
+import { useEffect, useRef, useState } from "react";
 import { cn } from "cn";
 import {
   ArrowDownToLine,
@@ -24,7 +25,7 @@ import {
 } from "lucide-react";
 import { open as openDialog } from "@/lib/desktop";
 import { installBedrockPack, isDesktop, searchContent } from "../lib/backend";
-import { joinPath, pathUnderRoot, resolveJavaGameDir } from "../lib/format";
+import { joinPath, pathUnderRoot } from "../lib/format";
 import { ContentVersionSelectView } from "./ContentVersionSelectView";
 import { WorldManager } from "./WorldManager";
 import type {
@@ -241,17 +242,6 @@ export function ContentMarketplaceView({
   const isBedrockWorld = isWorldSource && worldEdition === "bedrock";
   const isBedrockSource = bedrockOnly || loader === "bedrock" || isBedrockWorld;
 
-  // Java mods are installed into the instance they were built for, so the
-  // destination pill follows the selected version instead of a shared folder.
-  const modDestinationPath = selectedVersion
-    ? `versions/${selectedVersion}/mods`
-    : "versions/<对应版本>/mods";
-  const modDestinationOpen = selectedVersion
-    ? `${gameRoot}/${modDestinationPath}`
-    : `${gameRoot}/versions`;
-
-  // The game reads `saves/` from the *resolved* game directory, not always the
-  // root. With version isolation on that folder lives under versions/<id>.
   const selectedInstalled = installed?.find((entry) => entry.id === selectedVersion);
   const versionLooksModded = Boolean(
     selectedInstalled?.loader ||
@@ -259,10 +249,10 @@ export function ContentMarketplaceView({
       selectedInstalled?.fabricApiVersion ||
       /fabric|forge|quilt|neoforge|optifine/i.test(selectedVersion),
   );
-  const javaGameDir = useMemo(
-    () => resolveJavaGameDir(gameRoot, selectedVersion, isolation, versionLooksModded),
-    [gameRoot, selectedVersion, isolation, versionLooksModded],
-  );
+  const javaGameDir = useGameDir(gameRoot, isBedrockSource ? "" : selectedVersion, isolation, versionLooksModded);
+  const modDestinationOpen = selectedVersion && javaGameDir ? joinPath(javaGameDir, "mods") : gameRoot;
+  const modDestinationPath = selectedVersion && javaGameDir
+    ? pathUnderRoot(modDestinationOpen, gameRoot) : "按兼容实例选择目录";
   const worldSavesPath = joinPath(javaGameDir, "saves");
   const worldSavesRelative = pathUnderRoot(worldSavesPath, gameRoot);
 
@@ -429,6 +419,9 @@ export function ContentMarketplaceView({
   // Local maps are managed in the same tab as downloads, so importing a zip,
   // opening its folder, deleting it and checking updates never requires a
   // detour through version settings.
+  if (isWorldSource && !isBedrockSource && !javaGameDir) {
+    return <p role="status">正在解析存档目录，请确认游戏路径可用。</p>;
+  }
   if (isWorldSource && worldSourceMode === "local") {
     return (
       <div className="space-y-4">
@@ -706,6 +699,7 @@ export function ContentMarketplaceView({
                       : `${gameRoot}/${typeDestinationLabel(projectType, false)}`,
               )
             }
+            disabled={!isBedrockSource && !javaGameDir}
             title="点击打开对应存储文件夹"
             className="group flex items-center gap-1.5 rounded-lg border border-border/50 bg-background/40 px-2.5 py-1 text-[11px] text-muted-foreground transition hover:border-primary/40 hover:bg-primary/5 hover:text-foreground"
           >

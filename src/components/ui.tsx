@@ -349,9 +349,9 @@ export function PageHeader({
   actions?: ReactNode;
 }) {
   return (
-    <header className="flex flex-col gap-4 pb-6 sm:flex-row sm:items-end sm:justify-between">
+    <header className="flex flex-col gap-4 pb-3 sm:flex-row sm:items-center sm:justify-between">
       <div className="min-w-0">
-        <h1 className="text-[22px] font-semibold tracking-[-0.02em] text-foreground">
+        <h1 className="text-2xl font-medium tracking-[-0.02em] text-foreground">
           {title}
         </h1>
         {description ? (
@@ -442,7 +442,7 @@ export function ProgressBar({
         aria-label={`${stageLabel(progress.stage)}进度`}
         aria-valuenow={percent ?? undefined}
         className={cn(
-          "h-1.5 rounded-sm bg-primary/15 [&_[data-slot=progress-indicator]]:rounded-sm",
+          "h-1.5 rounded-sm bg-primary/15",
           percent === null && "animate-pulse",
         )}
       />

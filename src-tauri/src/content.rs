@@ -212,6 +212,8 @@ pub struct ContentFile {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ContentVersionItem {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dependencies: Vec<ModDependency>,
     pub id: String,
     pub name: String,
     pub version_number: String,
@@ -810,8 +812,18 @@ async fn search_modrinth(
     })
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModDependency {
+    pub project_id: Option<String>,
+    pub version_id: Option<String>,
+    pub dependency_type: String,
+}
+
 #[derive(Deserialize)]
 struct ModrinthRawVersion {
+    project_id: String,
+    #[serde(default)]
+    dependencies: Vec<ModDependency>,
     id: String,
     name: String,
     version_number: String,
@@ -839,6 +851,46 @@ struct ModrinthRawFile {
 #[derive(Deserialize)]
 struct ModrinthRawHashes {
     sha1: Option<String>,
+}
+
+fn content_version(v: ModrinthRawVersion) -> ContentVersionItem {
+    ContentVersionItem {
+        dependencies: v.dependencies.into_iter().filter(|dep| {
+            matches!(dep.dependency_type.as_str(), "required" | "optional")
+                && (dep.project_id.is_some() || dep.version_id.is_some())
+        }).collect(),
+        id: v.id,
+        name: v.name,
+        version_number: v.version_number,
+        game_versions: v.game_versions,
+        loaders: v.loaders,
+        date_published: v.date_published,
+        downloads: v.downloads,
+        files: v
+            .files
+            .into_iter()
+            .map(|f| ContentFile {
+                url: f.url,
+                filename: f.filename,
+                primary: f.primary,
+                size: f.size,
+                sha1: f.hashes.and_then(|h| h.sha1),
+            })
+            .collect(),
+    }
+}
+
+pub async fn pinned_version(project: String, id: String) -> Result<ContentVersionItem, String> {
+    if id.is_empty() || !id.bytes().all(|c| c.is_ascii_alphanumeric()) {
+        return Err("依赖版本 ID 无效".into());
+    }
+    let url = format!("https://api.modrinth.com/v2/version/{id}");
+    let raw: ModrinthRawVersion = net::fetch_json(&url, Duration::from_secs(30), 2)
+        .await.map_err(|e| format!("无法获取指定依赖版本 {id}：{e}"))?;
+    if raw.project_id != project || raw.id != id {
+        return Err("指定版本与依赖项目不匹配".into());
+    }
+    Ok(content_version(raw))
 }
 
 pub async fn get_content_versions(
@@ -961,26 +1013,7 @@ pub async fn get_content_versions(
     let items: Vec<ContentVersionItem> = raw_versions
         .into_iter()
         .take(VERSION_LIST_LIMIT)
-        .map(|v| ContentVersionItem {
-            id: v.id,
-            name: v.name,
-            version_number: v.version_number,
-            game_versions: v.game_versions,
-            loaders: v.loaders,
-            date_published: v.date_published,
-            downloads: v.downloads,
-            files: v
-                .files
-                .into_iter()
-                .map(|f| ContentFile {
-                    url: f.url,
-                    filename: f.filename,
-                    primary: f.primary,
-                    size: f.size,
-                    sha1: f.hashes.and_then(|h| h.sha1),
-                })
-                .collect(),
-        })
+        .map(content_version)
         .collect();
 
     if let Ok(mut cache) = version_list_cache().lock() {
@@ -1056,14 +1089,15 @@ fn content_target_dir(
     root: &Path,
     project_type: &str,
     instance_id: Option<&str>,
+    isolation: Option<&str>,
 ) -> Option<PathBuf> {
     let instance = instance_id.filter(|s| !s.trim().is_empty());
     let per_instance = |folder: &str| match instance {
-        Some(id) => Some(crate::minecraft::resolve_java_game_dir(root, id, None).join(folder)),
+        Some(id) => Some(crate::minecraft::resolve_java_game_dir(root, id, isolation).join(folder)),
         None => Some(root.join(folder)),
     };
     match project_type {
-        "mod" => instance.map(|id| crate::minecraft::resolve_java_game_dir(root, id, None).join("mods")),
+        "mod" => instance.map(|id| crate::minecraft::resolve_java_game_dir(root, id, isolation).join("mods")),
         "shader" => per_instance("shaderpacks"),
         "datapack" => per_instance("datapacks"),
         "resourcepack" => per_instance("resourcepacks"),
@@ -1084,7 +1118,7 @@ fn normalize_mc_version(value: &str) -> String {
 /// 1.20.1 Forge jar into the shared `<root>/mods` directory silently does
 /// nothing for the instance the player actually launches, so when the caller
 /// does not name an instance we look for a local version whose Minecraft
-/// version matches the file — preferring one with the same loader.
+/// version and requested loader both match the file.
 ///
 /// Returns the newest matching instance, or `None` when the local setup has no
 /// version the file was built for.
@@ -1116,8 +1150,6 @@ pub fn pick_mod_instance(
     let wanted_loader = loader
         .map(|l| l.trim().to_lowercase())
         .filter(|l| !l.is_empty() && l != "all");
-    // Same loader first; a vanilla instance still beats the shared mods folder
-    // when it is the only install for that Minecraft version.
     let narrowed: Vec<&crate::minecraft::InstalledVersion> = match wanted_loader {
         Some(ref want) => {
             let same_loader: Vec<&crate::minecraft::InstalledVersion> = candidates
@@ -1130,11 +1162,7 @@ pub fn pick_mod_instance(
                         .unwrap_or(false)
                 })
                 .collect();
-            if same_loader.is_empty() {
-                candidates
-            } else {
-                same_loader
-            }
+            same_loader
         }
         None => candidates,
     };
@@ -1656,20 +1684,20 @@ pub async fn download_content_file(
         .filter(|s| !s.is_empty())
         .map(str::to_string);
     let mut auto_matched = false;
-    if instance_id.is_none() && request.project_type == "mod" && !request.game_versions.is_empty() {
-        let installed = crate::minecraft::list_installed(&root).unwrap_or_default();
-        if let Some(found) = pick_mod_instance(
-            &installed,
-            &request.game_versions,
-            request.loader.as_deref(),
-        ) {
-            instance_id = Some(found.id);
-            auto_matched = true;
+    if request.project_type == "mod" {
+        let mut installed = crate::minecraft::list_installed(&root)?;
+        if let Some(id) = &instance_id {
+            installed.retain(|item| &item.id == id);
         }
+        let found = pick_mod_instance(&installed, &request.game_versions, request.loader.as_deref())
+            .ok_or("没有匹配游戏版本和加载器的实例，请先安装兼容版本")?;
+        auto_matched = instance_id.is_none();
+        instance_id = Some(found.id);
     }
 
-    let target_dir = match content_target_dir(&root, &request.project_type, instance_id.as_deref())
-    {
+    let target_dir = match content_target_dir(
+        &root, &request.project_type, instance_id.as_deref(), request.isolation.as_deref(),
+    ) {
         Some(dir) => dir,
         None => {
             let versions = request
@@ -1856,25 +1884,33 @@ mod tests {
 
     #[test]
     fn target_dir_prefers_the_resolved_instance() {
-        let root = PathBuf::from("/game");
+        let root = std::env::temp_dir().join("osml-legacy-game");
         assert_eq!(
-            content_target_dir(&root, "mod", Some("1.20.1-forge")),
+            content_target_dir(&root, "mod", Some("1.20.1-forge"), None),
             Some(
-                PathBuf::from("/game")
-                    .join("versions")
+                root.join("versions")
                     .join("1.20.1-forge")
                     .join("mods")
             )
         );
         // Mods never fall back to the shared `<root>/mods` folder.
-        assert_eq!(content_target_dir(&root, "mod", None), None);
+        assert_eq!(content_target_dir(&root, "mod", None, None), None);
         // An empty instance id must not create a version folder named "".
-        assert_eq!(content_target_dir(&root, "mod", Some("   ")), None);
+        assert_eq!(content_target_dir(&root, "mod", Some("   "), None), None);
         // Shaders and the other types keep their root folder.
         assert_eq!(
-            content_target_dir(&root, "shader", None),
-            Some(PathBuf::from("/game").join("shaderpacks"))
+            content_target_dir(&root, "shader", None, None),
+            Some(root.join("shaderpacks"))
         );
+    }
+
+    #[test]
+    fn layered_mod_dir_tracks_launch_isolation() {
+        let root = std::env::temp_dir().join("osml-layered-test").join("game-data");
+        let target = |mode| content_target_dir(&root, "mod", Some("forge"), Some(mode)).unwrap();
+        assert_eq!(target("all"), root.join("instances/forge/mods"));
+        assert_eq!(target("none"), root.join("mods"));
+        assert_eq!(target("modded"), root.join("mods"));
     }
 
     #[test]
@@ -1900,11 +1936,11 @@ mod tests {
     }
 
     #[test]
-    fn mod_instance_falls_back_to_any_build_of_that_version() {
+    fn mod_instance_rejects_wrong_loader() {
         let installed = vec![instance("1.20.1-vanilla", Some("1.20.1"), None, 30)];
-        let picked = pick_mod_instance(&installed, &["1.20.1".to_string()], Some("forge"))
-            .expect("a 1.20.1 install exists");
-        assert_eq!(picked.id, "1.20.1-vanilla");
+        assert!(pick_mod_instance(&installed, &["1.20.1".to_string()], Some("forge")).is_none());
+        let forge = vec![instance("forge", Some("1.20.1"), Some("forge"), 1)];
+        assert!(pick_mod_instance(&forge, &["1.20.1".to_string()], Some("fabric")).is_none());
     }
 
     #[test]

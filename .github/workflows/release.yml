@@ -1,0 +1,163 @@
+name: 一键打包与发布
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: 发布到 GitHub Releases（取消勾选则仅构建）
+        type: boolean
+        default: true
+  push:
+    branches: [main, master]
+    tags: ['v*']
+  pull_request:
+    branches: [main, master]
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: version
+        name: 校验版本与标签
+        run: |
+          python3 - <<'PY'
+          import json, os, re, tomllib
+          version = json.load(open("package.json"))["version"]
+          cargo = tomllib.load(open("src-tauri/Cargo.toml", "rb"))["package"]["version"]
+          lock = json.load(open("package-lock.json"))
+          if not re.fullmatch(r"\d+\.\d+\.\d+", version) or set([version,cargo,lock["version"],lock["packages"][""]["version"]]) != {version}:
+              raise SystemExit("请统一 package.json、package-lock.json 和 Cargo.toml 的 x.y.z 版本")
+          tag = "v" + version
+          if os.environ["GITHUB_REF_TYPE"] == "tag" and os.environ["GITHUB_REF_NAME"] != tag:
+              raise SystemExit("当前标签应为 " + tag)
+          print("tag=" + tag, file=open(os.environ["GITHUB_OUTPUT"], "a"))
+          PY
+
+  build:
+    needs: prepare
+    name: 构建 ${{ matrix.platform }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: win, os: windows-2022 }
+          - { platform: mac, os: macos-15 }
+          - { platform: linux, os: ubuntu-24.04 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      npm_config_replace_registry_host: always
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - name: 安装 Linux 打包依赖
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libfuse2t64
+      - run: rustup toolchain install stable --profile minimal --no-self-update
+      - run: rustup override set stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - run: npm ci --no-audit --no-fund
+      - run: npm run package:${{ matrix.platform }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: launcher-${{ matrix.platform }}
+          compression-level: 0
+          if-no-files-found: error
+          overwrite: true
+          path: |
+            release/${{ needs.prepare.outputs.tag }}/*
+            !release/*/latest.json
+            !release/*/SHA256SUMS.txt
+
+  merge:
+    needs: [prepare, build]
+    runs-on: ubuntu-24.04
+    env:
+      DIR: release/${{ needs.prepare.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: launcher-*
+          merge-multiple: true
+          path: ${{ env.DIR }}
+      - name: 合并三平台更新清单并检查安装包
+        run: |
+          npm run package:ota
+          cd "$DIR"
+          node - <<'NODE'
+          const fs = require('node:fs');
+          const {files, metadata} = require('./latest.json');
+          for (const name of ['latest.yml','latest-mac.yml','latest-linux.yml']) {
+            if (!Object.values(metadata).includes(name) || !fs.statSync(name).size) throw Error(name);
+          }
+          for (const kind of ['nsis','portable','dmg','zip','appimage']) {
+            if (!files.some(f => f.kind === kind && f.size > 0)) throw Error('缺少产物 ' + kind);
+          }
+          NODE
+          sha256sum --check SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ needs.prepare.outputs.tag }}
+          path: ${{ env.DIR }}/*
+          compression-level: 0
+          overwrite: true
+          if-no-files-found: error
+
+  publish:
+    if: (github.event_name == 'workflow_dispatch' && inputs.publish) || (github.event_name == 'push' && github.ref_type == 'tag')
+    needs: [prepare, merge]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency:
+      group: release-${{ needs.prepare.outputs.tag }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-${{ needs.prepare.outputs.tag }}
+          path: assets
+      - name: 上传到草稿并发布
+        working-directory: assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          set -euo pipefail
+          sha256sum --check SHA256SUMS.txt
+          if gh api "repos/$GH_REPO/git/ref/tags/$TAG" --silent 2>/dev/null; then
+            commit=$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)
+            [[ "$commit" == "$GITHUB_SHA" ]] || { echo "::error::该标签已指向其他提交"; exit 1; }
+          fi
+          if existing=$(gh release view "$TAG" --json isDraft,targetCommitish 2>/dev/null); then
+            jq -e --arg sha "$GITHUB_SHA" '.isDraft and .targetCommitish == $sha' <<<"$existing" ||
+              { echo "::error::该版本已发布或草稿属于其他提交，请检查版本号"; exit 1; }
+          else
+            gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "Open-source Minecraft Launcher $TAG" --generate-notes
+          fi
+          gh release upload "$TAG" ./* --clobber
+          gh release edit "$TAG" --draft=false
+          echo "[$TAG]($GITHUB_SERVER_URL/$GH_REPO/releases/tag/$TAG)" >> "$GITHUB_STEP_SUMMARY"

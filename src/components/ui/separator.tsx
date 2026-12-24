@@ -17,14 +17,16 @@ function Separator({
       data-slot="separator"
       data-orientation={orientation}
       className={cn(
-        "divider m-0 shrink-0",
+        "divider m-0 shrink-0 overflow-hidden",
         orientation === "horizontal"
           ? "h-px w-full"
           : "divider-horizontal h-full w-px",
         className,
       )}
       {...props}
-    />
+    >
+      {React.createElement("md-divider", { vertical: orientation === "vertical" ? "" : undefined, "aria-hidden": true })}
+    </div>
   );
 }
 

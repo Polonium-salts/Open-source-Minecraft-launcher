@@ -34,6 +34,7 @@ pub struct VersionLoadersCatalog {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct LoaderSelection {
+    pub version_isolation: Option<String>,
     pub instance_name: Option<String>,
     pub loader_type: Option<String>,
     pub loader_version: Option<String>,
@@ -1476,7 +1477,8 @@ mod tests {
         {
             let file = std::fs::File::create(&client_jar_path).unwrap();
             let mut zip = zip::ZipWriter::new(file);
-            let options = zip::write::SimpleFileOptions::default();
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored);
             zip.start_file("net/minecraft/client/Minecraft.class", options).unwrap();
             use std::io::Write;
             let padding = vec![0u8; 120 * 1024];

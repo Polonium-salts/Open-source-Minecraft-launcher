@@ -1,6 +1,10 @@
 import * as React from "react";
 import { cn } from "cn";
 
+export function TonalCard({ children }: { children: React.ReactNode }) {
+  return React.createElement("md-card", { variant: "filled", textured: "" }, children);
+}
+
 function Card({ className, ...props }: React.ComponentProps<"div">) {
   return (
     <div

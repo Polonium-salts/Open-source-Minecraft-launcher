@@ -122,7 +122,7 @@ impl OsKeychain {
 
 impl KeychainAdapter for OsKeychain {
     fn set_secret(&self, key: &str, value: &str) -> Result<(), String> {
-        if os_keychain_set(key, value).is_ok() {
+        if !cfg!(test) && os_keychain_set(key, value).is_ok() {
             let _ = self.delete_fallback(key);
             return Ok(());
         }
@@ -130,11 +130,12 @@ impl KeychainAdapter for OsKeychain {
     }
 
     fn get_secret(&self, key: &str) -> Option<String> {
+        if cfg!(test) { return self.read_fallback(key); }
         os_keychain_get(key).or_else(|| self.read_fallback(key))
     }
 
     fn delete_secret(&self, key: &str) -> Result<(), String> {
-        let _ = os_keychain_delete(key);
+        if !cfg!(test) { let _ = os_keychain_delete(key); }
         self.delete_fallback(key)
     }
 }
@@ -402,6 +403,11 @@ impl<K: KeychainAdapter> AccountStore<K> {
         let token_json = serde_json::to_string(tokens)
             .map_err(|e| format!("序列化令牌失败: {e}"))?;
         self.keychain.set_secret(&meta.id, &token_json)?;
+        self.save_metadata(meta)
+    }
+
+    // Full provider records already occupy their own keychain slot.
+    pub fn save_metadata(&self, meta: AccountMetadata) -> Result<(), String> {
 
         let mut reg = self.load_registry();
         if let Some(existing) = reg.accounts.iter_mut().find(|a| a.id == meta.id) {

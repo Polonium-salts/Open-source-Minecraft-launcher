@@ -1,4 +1,9 @@
-import { useEffect, useMemo, useState } from "react";
+import { findMatchingInstance, normalizeMcVersion } from "../lib/modTarget";
+import { useGameDir } from "./useGameDir";
+import { loadSettings } from "../lib/settings";
+import { loadVersionSettings } from "../lib/versionSettings";
+import { useModDependencies } from "./useModDependencies";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { cn } from "cn";
 import {
   ArrowDownToLine,
@@ -22,11 +27,12 @@ import {
 import {
   downloadContentFile,
   getContentVersions,
+  getPinnedVersion,
   getInstalledVersions,
   openExternalUrl,
   resolveMcmodEntry,
 } from "../lib/backend";
-import { formatBytes, formatRelativeDate, pathUnderRoot } from "../lib/format";
+import { formatBytes, formatRelativeDate, joinPath, pathUnderRoot } from "../lib/format";
 import { getCategoryLabel, getTargetDir } from "../lib/resource-catalog";
 import {
   getControlTitle,
@@ -172,9 +178,7 @@ function formatCount(num: number): string {
   return String(num);
 }
 
-function normalizeMcVersion(value: string): string {
-  return value.trim().replace(/^v/i, "").toLowerCase();
-}
+
 
 /** Collapse `1.21.4` to the `1.21` pill the filter bar shows. */
 function majorMinor(value: string): string {
@@ -322,38 +326,6 @@ function loaderMeta(raw?: string | null, bedrock = false): LoaderMeta {
   }
 }
 
-/**
- * Which local instance a build belongs in. Mirrors the Rust resolver that
- * actually picks the mods folder: same Minecraft version first, an instance
- * with the same loader preferred, newest install wins ties.
- */
-function findMatchingInstance(
-  installed: InstalledVersion[],
-  gameVersions: string[],
-  loaders: string[],
-): InstalledVersion | undefined {
-  const wanted = new Set(gameVersions.map(normalizeMcVersion).filter(Boolean));
-  if (wanted.size === 0) return undefined;
-
-  const sameGame = installed.filter(
-    (iv) => iv.mcVersion && wanted.has(normalizeMcVersion(iv.mcVersion)),
-  );
-  if (sameGame.length === 0) return undefined;
-
-  const wantedLoaders = loaders
-    .map((l) => l.trim().toLowerCase())
-    .filter((l) => l && l !== "all");
-  const sameLoader = sameGame.filter(
-    (iv) => iv.loader && wantedLoaders.includes(iv.loader.toLowerCase()),
-  );
-  const pool = sameLoader.length > 0 ? sameLoader : sameGame;
-
-  return pool.reduce<InstalledVersion | undefined>(
-    (best, iv) => (!best || iv.installedAt > best.installedAt ? iv : best),
-    undefined,
-  );
-}
-
 interface VersionGroup {
   key: string;
   meta: LoaderMeta;
@@ -363,7 +335,35 @@ interface VersionGroup {
   hasLocal: boolean;
 }
 
-export function ContentVersionSelectView({
+type DependencyTarget = {
+  initialTarget?: string;
+  project: ContentHit;
+  initialGameVersion?: string;
+  initialLoader?: string;
+  pinned?: string | null;
+};
+
+export function ContentVersionSelectView(props: ContentVersionSelectViewProps) {
+  const [history, setHistory] = useState<DependencyTarget[]>([]);
+  const current = history[history.length - 1];
+  const previous = history[history.length - 2]?.project ?? props.project;
+  return (
+    <ProjectVersions
+      key={history.length + ":" + (current?.project.projectId ?? props.project.projectId)}
+      {...props}
+      {...current}
+      parentTitle={current ? previous.title : undefined}
+      onDependency={(target) => setHistory(stack => [...stack, target])}
+      onBack={current ? () => setHistory(stack => stack.slice(0, -1)) : props.onBack}
+    />
+  );
+}
+
+function ProjectVersions({
+  initialTarget,
+  pinned,
+  parentTitle,
+  onDependency,
   project,
   projectType,
   gameRoot,
@@ -375,7 +375,16 @@ export function ContentVersionSelectView({
   onBack,
   onOpenFolder,
   onNotify,
-}: ContentVersionSelectViewProps) {
+}: ContentVersionSelectViewProps & {
+  initialTarget?: string;
+  pinned?: string | null;
+  parentTitle?: string;
+  onDependency: (target: DependencyTarget) => void;
+}) {
+  const [onlyPinned, setOnlyPinned] = useState(Boolean(pinned));
+  useEffect(() => {
+    document.querySelector("main")?.scrollTo(0, 0);
+  }, []);
   const [versionFilter, setVersionFilter] = useState(
     initialGameVersion && initialGameVersion !== "all"
       ? majorMinor(initialGameVersion)
@@ -388,7 +397,7 @@ export function ContentVersionSelectView({
   const [error, setError] = useState<string | null>(null);
   const [downloadingIds, setDownloadingIds] = useState<Set<string>>(new Set());
   const [downloadedSet, setDownloadedSet] = useState<Set<string>>(new Set());
-  const [installedVersions, setInstalledVersions] = useState<InstalledVersion[]>([]);
+  const [allInstalled, setInstalledVersions] = useState<InstalledVersion[]>([]);
   const [manualToggles, setManualToggles] = useState<Record<string, boolean>>({});
   const [copiedName, setCopiedName] = useState(false);
   const [wikiEntry, setWikiEntry] = useState<WikiEntry | null>(null);
@@ -410,6 +419,17 @@ export function ContentVersionSelectView({
     isCurseForgeBedrock ||
     project.categories.some((c) => /基岩版|bedrock/i.test(c));
   const isJavaMod = !isBedrockSource && projectType === "mod";
+  const [target, setTarget] = useState(initialTarget ?? "");
+  const installedVersions = useMemo(() => target
+    ? allInstalled.filter(iv => iv.id === target)
+    : allInstalled, [target, allInstalled]);
+  const isolationFor = useMemo(() => {
+    const overrides = loadVersionSettings();
+    const defaults = loadSettings();
+    return (id: string) => id === selectedVersion && isolation
+      ? isolation : overrides[id]?.versionIsolation ?? defaults.versionIsolation;
+  }, [selectedVersion, isolation]);
+  const dependencies = useModDependencies(versions, isJavaMod);
 
   // MC 百科 only covers Java mods, data packs and modpacks: shaders, resource
   // packs and every Bedrock add-on have no entry, so the button is hidden for
@@ -469,26 +489,39 @@ export function ContentVersionSelectView({
   // The full file list is fetched once per loader and filtered in the browser:
   // the version pills must know every game version the project supports, not
   // just the ones matching the current filter.
+  const versionRequest = useRef(0);
   const loadVersions = async () => {
+    const requestId = ++versionRequest.current;
+    setVersions([]);
     setLoading(true);
     setError(null);
     try {
+      if (pinned && onlyPinned) {
+        const item = await getPinnedVersion(project.projectId, pinned);
+        if ((initialLoader !== "all" && !item.loaders.includes(initialLoader)) ||
+            (initialGameVersion !== "all" && !item.gameVersions.includes(initialGameVersion))) {
+          throw new Error("指定依赖版本与当前游戏版本或加载器不兼容");
+        }
+        if (requestId === versionRequest.current) setVersions([item]);
+        return;
+      }
       const list = await getContentVersions(
         project.projectId,
         undefined,
         loader !== "all" ? loader : undefined,
       );
-      setVersions(list);
+      if (requestId === versionRequest.current) setVersions(list);
     } catch (err) {
-      setError(String(err));
+      if (requestId === versionRequest.current) setError(String(err));
     } finally {
-      setLoading(false);
+      if (requestId === versionRequest.current) setLoading(false);
     }
   };
 
   useEffect(() => {
     void loadVersions();
-  }, [project.projectId, loader]);
+    return () => { versionRequest.current++; };
+  }, [project.projectId, loader, pinned, onlyPinned]);
 
   const versionPills = useMemo(() => {
     const seen = new Set<string>();
@@ -521,6 +554,7 @@ export function ContentVersionSelectView({
   const filteredVersions = useMemo(() => {
     const q = query.trim().toLowerCase();
     return versions.filter((v) => {
+      if (onlyPinned && v.id !== pinned) return false;
       if (
         versionFilter !== "all" &&
         !v.gameVersions.some((gv) => majorMinor(gv) === versionFilter)
@@ -534,7 +568,7 @@ export function ContentVersionSelectView({
         v.files.some((f) => f.filename.toLowerCase().includes(q))
       );
     });
-  }, [versions, query, versionFilter]);
+  }, [versions, query, versionFilter, onlyPinned, pinned]);
 
   // One collapsible section per loader + Minecraft version, like the reference
   // picker: "NeoForge 1.21.4" first, older versions below.
@@ -559,7 +593,7 @@ export function ContentVersionSelectView({
           hasLocal: false,
         };
       group.items.push(item);
-      if (isJavaMod && findMatchingInstance(installedVersions, item.gameVersions, item.loaders)) {
+      if (isJavaMod && findMatchingInstance(installedVersions, item.gameVersions, item.loaders, selectedVersion)) {
         group.hasLocal = true;
       }
       map.set(key, group);
@@ -589,7 +623,7 @@ export function ContentVersionSelectView({
       return a.meta.label.localeCompare(b.meta.label);
     });
     return list;
-  }, [filteredVersions, installedVersions, isJavaMod, isCurseForgeBedrock]);
+  }, [filteredVersions, installedVersions, isJavaMod, isCurseForgeBedrock, selectedVersion]);
 
   const siteLink = projectSiteLink(project, projectType, isBedrockSource);
   const wikiLink = `https://search.mcmod.cn/s?key=${encodeURIComponent(project.title)}`;
@@ -654,8 +688,7 @@ export function ContentVersionSelectView({
       ? findMatchingInstance(
           installedVersions,
           versionItem.gameVersions,
-          versionItem.loaders,
-        )
+          versionItem.loaders, selectedVersion)
       : undefined;
     if (isJavaMod && !matched) {
       onNotify(
@@ -677,8 +710,8 @@ export function ContentVersionSelectView({
         size: file.size,
         title: project.title,
         gameVersions: versionItem.gameVersions,
-        loader: isBedrockWorld ? "bedrock" : versionItem.loaders[0],
-        isolation: isCurseForgeWorld ? isolation : undefined,
+        loader: isBedrockWorld ? "bedrock" : matched?.loader || versionItem.loaders[0],
+        isolation: matched ? isolationFor(matched.id) : isCurseForgeWorld ? isolation : undefined,
         sourceProjectId: isCurseForgeWorld ? project.projectId : undefined,
         sourceFileId: isCurseForgeWorld ? versionItem.id : undefined,
         sourceVersion: isCurseForgeWorld ? versionItem.name : undefined,
@@ -714,20 +747,21 @@ export function ContentVersionSelectView({
   const defaultModInstance = useMemo(() => {
     if (!isJavaMod) return undefined;
     let best: InstalledVersion | undefined;
-    for (const v of versions) {
+    for (const v of filteredVersions) {
       const match = findMatchingInstance(
         installedVersions,
         v.gameVersions,
-        v.loaders,
-      );
+        v.loaders, selectedVersion);
+      if (match && match.id === selectedVersion) return match;
       if (match && (!best || match.installedAt > best.installedAt)) best = match;
     }
     return best;
-  }, [versions, installedVersions, isJavaMod]);
+  }, [filteredVersions, installedVersions, isJavaMod, selectedVersion]);
 
-  const modTargetPath = defaultModInstance
-    ? `versions/${defaultModInstance.id}/mods`
-    : null;
+  const modDir = useGameDir(gameRoot, defaultModInstance?.id ?? "",
+    defaultModInstance ? isolationFor(defaultModInstance.id) : undefined, true);
+  const modFolder = defaultModInstance && modDir ? joinPath(modDir, "mods") : null;
+  const modTargetPath = modFolder ? pathUnderRoot(modFolder, gameRoot) : null;
 
   const worldSavesRelative = isCurseForgeWorld
     ? worldSavesPath
@@ -742,7 +776,7 @@ export function ContentVersionSelectView({
       : isCurseForgeWorld
         ? `${worldSavesRelative}/<地图名>`
         : isJavaMod
-          ? (modTargetPath ?? "versions/<对应版本>/mods")
+          ? (modTargetPath ?? "请选择兼容实例")
           : typeDestinationPath(projectType);
   const folderToOpen = isBedrockWorld
     ? bedrockWorldFolder
@@ -754,7 +788,7 @@ export function ContentVersionSelectView({
           ? modTargetPath
           : typeDestinationPath(projectType);
 
-  const showLoaderFilter =
+  const showLoaderFilter = !onlyPinned &&
     !isCurseForgeBedrock &&
     (projectType === "mod" || projectType === "modpack");
   const loaderOptions = [
@@ -773,7 +807,7 @@ export function ContentVersionSelectView({
               size="icon-sm"
               className="size-9 shrink-0 text-muted-foreground hover:text-foreground"
               onClick={onBack}
-              title={`返回${projectTypeLabel(projectType)}列表`}
+              title={parentTitle ? "返回 " + parentTitle : `返回${projectTypeLabel(projectType)}列表`}
             >
               <ArrowLeft className="size-4" />
             </Button>
@@ -813,11 +847,12 @@ export function ContentVersionSelectView({
               </div>
 
               <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
-                <span className="flex items-center gap-1">
-                  <UserRound className="size-3" />
-                  {project.author}
-                </span>
-                <span>·</span>
+                {project.author && (
+                  <span className="flex items-center gap-1">
+                    <UserRound className="size-3" />
+                    {project.author} ·
+                  </span>
+                )}
                 <span className="flex items-center gap-1 font-mono">
                   <ArrowDownToLine className="size-3" />
                   {formatCount(project.downloads)} 下载
@@ -915,11 +950,17 @@ export function ContentVersionSelectView({
             onClick={onBack}
           >
             <ArrowLeft className="size-3.5" />
-            返回列表
+            {parentTitle ? "返回 " + parentTitle : "返回列表"}
           </Button>
         </div>
       </Card>
 
+      {onlyPinned && (
+        <div className="flex items-center gap-2 text-xs">
+          指定依赖版本 {pinned}
+          <Button size="xs" variant="outline" onClick={() => setOnlyPinned(false)}>查看其他版本</Button>
+        </div>
+      )}
       {/* Version pills + search, mirroring the launcher-style picker */}
       <Card className="gap-3 border-border/70 bg-card/60 p-3 shadow-sm">
         <div className="flex flex-wrap items-center gap-1.5">
@@ -1035,7 +1076,7 @@ export function ContentVersionSelectView({
           <div className="flex flex-wrap items-center gap-2 text-[10.5px] text-muted-foreground">
             <span>
               {isJavaMod
-                ? "模组只会安装到游戏版本一致的本地实例"
+                ? "按游戏版本和加载器匹配"
                 : isBedrockWorld
                   ? "地图会解包到 minecraftWorlds，启动基岩版后直接出现在世界列表"
                   : isCurseForgeWorld
@@ -1044,6 +1085,13 @@ export function ContentVersionSelectView({
                       ? "附加包会解包安装到游戏数据目录"
                       : "文件将保存到目标目录"}
             </span>
+            {isJavaMod && allInstalled.length > 0 && (
+              <select aria-label="目标实例" className="max-w-48 rounded-md bg-card p-1 text-foreground"
+                value={target} onChange={event => setTarget(event.target.value)}>
+                <option value="">自动匹配（优先当前实例）</option>
+                {allInstalled.map(iv => <option key={iv.id} value={iv.id}>{iv.id}</option>)}
+              </select>
+            )}
             {folderToOpen ? (
               <button
                 type="button"
@@ -1051,11 +1099,11 @@ export function ContentVersionSelectView({
                   onOpenFolder(
                     isCurseForgeWorld && worldSavesPath
                       ? worldSavesPath
-                      : `${gameRoot}/${folderToOpen}`,
+                      : modFolder ?? `${gameRoot}/${folderToOpen}`,
                   );
                 }}
                 title="点击打开对应存储文件夹"
-                className="group flex items-center gap-1.5 rounded-lg border border-border/50 bg-background/40 px-2.5 py-1 text-[10.5px] text-muted-foreground transition hover:border-primary/40 hover:bg-primary/5 hover:text-foreground"
+                className="group flex max-w-full items-center gap-1.5 truncate rounded-lg border border-border/50 bg-background/40 px-2.5 py-1 text-[10.5px] text-muted-foreground transition hover:border-primary/40 hover:bg-primary/5 hover:text-foreground"
               >
                 <FolderOpen className="size-3.5 text-primary/80 transition-transform group-hover:scale-110" />
                 <span>目标:</span>
@@ -1175,8 +1223,7 @@ export function ContentVersionSelectView({
                         ? findMatchingInstance(
                             installedVersions,
                             v.gameVersions,
-                            v.loaders,
-                          )
+                            v.loaders, selectedVersion)
                         : undefined;
                       // Every mod has to land in a matching instance: there is
                       // no shared mods folder, so an unmatched build cannot be
@@ -1241,16 +1288,50 @@ export function ContentVersionSelectView({
                                 </>
                               ) : null}
                             </p>
+                            {isJavaMod && Boolean(v.dependencies?.length) && (
+                              <div className="mt-1.5 flex flex-wrap gap-1.5">
+                                {v.dependencies?.map((dep, index) => {
+                                  const id = dep.project_id || dep.version_id;
+                                  if (!id) return null;
+                                  const hit = dependencies.get(id);
+                                  return (
+                                    <Button key={id + index} size="xs" variant="outline"
+                                      className="max-w-full gap-1 text-[11px]"
+                                      title={dep.version_id ? "指定版本 " + dep.version_id : "查看依赖模组"}
+                                      onClick={() => {
+                                        if (!hit) {
+                                          const path = dep.project_id ? "mod/" : "version/";
+                                          void openExternalUrl("https://modrinth.com/" + path + encodeURIComponent(id));
+                                          return;
+                                        }
+                                        onDependency({
+                                          project: hit,
+                                          initialTarget: matchedInstance?.id,
+                                          initialLoader: matchedInstance?.loader || v.loaders[0] || "all",
+                                          initialGameVersion: matchedInstance?.mcVersion || newestGameVersion(v.gameVersions) || "all",
+                                          pinned: dep.version_id,
+                                        });
+                                      }}>
+                                      <span className="text-muted-foreground">
+                                        {dep.dependency_type === "required" ? "必需依赖" : "可选依赖"}
+                                      </span>
+                                      <span className="truncate">{hit?.title || id}</span>
+                                      {hit ? "→" : <ExternalLink className="size-3" />}
+                                    </Button>
+                                  );
+                                })}
+                              </div>
+                            )}
                           </div>
 
                           {isJavaMod ? (
                             matchedInstance ? (
                               <span
                                 className="hidden shrink-0 items-center gap-1 rounded-md border border-success/25 bg-success/10 px-1.5 py-1 font-mono text-[9.5px] text-success lg:flex"
-                                title={`将自动安装到 versions/${matchedInstance.id}/mods`}
+                                title={`目标实例：${matchedInstance.id}`}
                               >
                                 <CircleCheck className="size-3" />
-                                {matchedInstance.id}/mods
+                                {matchedInstance.id}
                               </span>
                             ) : (
                               <span
@@ -1258,7 +1339,7 @@ export function ContentVersionSelectView({
                                 title={`本地没有 ${describedVersion} 的实例；模组只能安装到对应版本，请先安装该版本`}
                               >
                                 <FolderOpen className="size-3" />
-                                需先安装 {describedVersion}
+                                需要 {group.meta.label} {describedVersion}
                               </span>
                             )
                           ) : null}

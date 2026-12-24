@@ -27,7 +27,7 @@ const PACKAGE = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf
 const VERSION = String(PACKAGE.version || '').trim();
 const PRODUCT_NAME = PACKAGE.build?.productName || PACKAGE.name || 'app';
 const CORE_NAME = 'open-source-minecraft-launcher';
-const REPOSITORY = 'Cerlesse-studio/Open-source-Minecraft-launcher';
+const REPOSITORY = process.env.GITHUB_REPOSITORY || 'Cerlesse-studio/Open-source-Minecraft-launcher';
 const [REPO_OWNER, REPO_NAME] = REPOSITORY.split('/');
 const RELEASE_ROOT = path.join(ROOT, 'release');
 const BUILD_ROOT = path.join(RELEASE_ROOT, '.build');
@@ -559,6 +559,7 @@ async function packagePlatform(platform, options, builderCli) {
     'never',
     `--config.directories.output=${relativeOutput}`,
     '--config.publish.provider=github',
+    `--config.extraMetadata.updateRepository=${REPOSITORY}`,
     `--config.publish.owner=${REPO_OWNER}`,
     `--config.publish.repo=${REPO_NAME}`,
     '--config.publish.releaseType=release',

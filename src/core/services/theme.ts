@@ -5,7 +5,7 @@ import type { LauncherSettings } from "../../lib/types.ts";
 import "../types.ts";
 
 /**
- * Cordis `theme` service: keeps DOM theme variables, DaisyUI `[data-theme]`,
+ * Cordis `theme` service: keeps DOM theme variables, CerlUI `[data-theme]`,
  * system dark-mode listener, and active UI language synchronized with `settings`.
  */
 export class ThemeService extends Service {
@@ -31,8 +31,11 @@ export class ThemeService extends Service {
       }
     };
 
-    this.ctx.on("settings/change", (next) => {
-      setLanguage(next.language);
+    this.ctx.on("settings/change", (next, prev) => {
+      if (next.language !== prev.language) setLanguage(next.language);
+      const keys: (keyof LauncherSettings)[] = ["themeMode", "colorScheme", "customThemeColor",
+        "fontFamily", "fontWeight", "letterSpacing", "enableAnimation", "enableMica", "uiOpacity"];
+      if (keys.every(key => next[key] === prev[key])) return;
       if (typeof window === "undefined") {
         applyThemeToDom(next);
         return;

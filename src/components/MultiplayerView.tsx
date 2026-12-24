@@ -1,10 +1,11 @@
+import { useService, useSnapshot } from "../core/react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
   ArrowRight,
   Check,
   ChevronDown,
-  Download,
+  ClipboardPaste,
   Eye,
   EyeOff,
   ExternalLink,
@@ -24,26 +25,6 @@ import { cn } from "cn";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import {
-  addMultiplayerPeer,
-  fetchRoomResources,
-  getLocalIpv4Addresses,
-  getLocalIpv6Addresses,
-  getMultiplayerInstallState,
-  getMultiplayerPeers,
-  getMultiplayerStatus,
-  installEasytier,
-  isDesktop,
-  probeMinecraftHost,
-  probeMultiplayerLatency,
-  readMinecraftLanPort,
-  startLanBridge,
-  startMultiplayer,
-  startRoomResources,
-  stopLanBridge,
-  stopMultiplayer,
-  subscribe,
-} from "../lib/backend";
 import { watchRoomHealth } from "../lib/multiplayerHealth";
 import {
   DEFAULT_HOST_PORT,
@@ -89,9 +70,7 @@ import type {
   LauncherSettings,
   MultiplayerConfig,
   MultiplayerHost,
-  MultiplayerInstallState,
   MultiplayerPeer,
-  MultiplayerStatus,
   RoomResources,
   VersionIsolation,
 } from "../lib/types";
@@ -99,7 +78,6 @@ import { MultiplayerRoom } from "./MultiplayerRoom";
 import { FieldLabel, type Notify } from "./MultiplayerShared";
 import { PageHeader, StatusDot } from "./ui";
 
-const MAX_LOG_LINES = 240;
 type MultiplayerPage = "home" | "create" | "join" | "room";
 
 interface MultiplayerViewProps {
@@ -140,7 +118,7 @@ function RoleCard({
     <button
       type="button"
       onClick={onClick}
-      className="group flex w-full flex-col rounded-xl border border-border/70 bg-card/55 p-4 text-left transition-colors hover:border-primary/40 hover:bg-card/80 focus-visible:ring-1 focus-visible:ring-primary/50 focus-visible:outline-none"
+      className="group flex w-full flex-col rounded-xl border border-border/70 bg-card/55 p-6 text-left transition-colors hover:border-primary/40 hover:bg-card/80 focus-visible:ring-1 focus-visible:ring-primary/50 focus-visible:outline-none"
     >
       <span className="flex w-full items-center justify-between">
         <span className="flex size-9 items-center justify-center rounded-lg border border-border/60 bg-muted/20 text-foreground/80 transition-colors group-hover:border-primary/30 group-hover:bg-primary/10 group-hover:text-primary">
@@ -148,8 +126,8 @@ function RoleCard({
         </span>
         <ArrowRight className="size-4 text-muted-foreground/40 transition-transform group-hover:translate-x-0.5 group-hover:text-primary" />
       </span>
-      <span className="mt-3 text-[13px] font-semibold">{title}</span>
-      {desc ? <span className="mt-1 text-[11px] text-muted-foreground">{desc}</span> : null}
+      <span className="mt-5 text-base font-semibold">{title}</span>
+      {desc ? <span className="mt-1 text-xs text-muted-foreground">{desc}</span> : null}
     </button>
   );
 }
@@ -257,22 +235,37 @@ export function MultiplayerView({
     };
   });
   const [hosts, setHosts] = useState<MultiplayerHost[]>(loadMultiplayerHosts);
-  const [status, setStatus] = useState<MultiplayerStatus | null>(null);
-  const [logs, setLogs] = useState<string[]>([]);
+  const {
+    addMultiplayerPeer,
+    fetchRoomResources,
+    getLocalIpv4Addresses,
+    getLocalIpv6Addresses,
+    getMultiplayerPeers,
+    isDesktop,
+    probeMinecraftHost,
+    probeMultiplayerLatency,
+    readMinecraftLanPort,
+    startLanBridge,
+    startRoomResources,
+    stopLanBridge,
+  } = useService("backend").api;
+  const multiplayer = useService("multiplayer");
+  const status = useSnapshot(multiplayer.status);
+  const logs = useSnapshot(multiplayer.logs);
+  const installProgress = useSnapshot(useService("downloads").multiplayerInstall);
   const [page, setPage] = useState<MultiplayerPage>(() =>
     loadActiveRoom() ? "room" : "home",
   );
   const [requestingInstall, setRequestingInstall] = useState(false);
-  const [installProgress, setInstallProgress] = useState<MultiplayerInstallState | null>(null);
   const [busy, setBusy] = useState<"start" | "stop" | "join" | null>(null);
   const [showPassword, setShowPassword] = useState(false);
 
   // Astral 加入模式：支持「房间名+密码」加入和「一键分享码」加入
-  const [joinTab, setJoinTab] = useState<"manual" | "code">("manual");
+  const [joinTab, setJoinTab] = useState<"manual" | "code">("code");
   const [joinCode, setJoinCode] = useState("");
   const [manualRoomName, setManualRoomName] = useState("");
   const [manualRoomSecret, setManualRoomSecret] = useState("");
-  const [manualServer, setManualServer] = useState(DEFAULT_PUBLIC_SERVER);
+  const [manualServer, setManualServer] = useState("");
 
   // EasyTier 协助节点（内置全量 Relay + 社区动态同步 + 用户自建）
   const [customServers, setCustomServers] = useState<string[]>(loadCustomServers);
@@ -386,10 +379,6 @@ export function MultiplayerView({
     installedVersions[0]?.id ||
     "";
 
-  const appendLog = useCallback((line: string) => {
-    setLogs((current) => [...current, line].slice(-MAX_LOG_LINES));
-  }, []);
-
   // 首次挂载时若本地测速缓存为空或过期，在后台静默分批测速一次，确保自动选出最低延迟节点
   useEffect(() => {
     if (autoProbedRef.current || allServers.length === 0) return;
@@ -424,11 +413,10 @@ export function MultiplayerView({
 
   useEffect(() => {
     let alive = true;
-    getMultiplayerStatus(gameRoot)
+    multiplayer.refresh(gameRoot)
       .then((value) => {
         if (!alive) return;
-        setStatus(value);
-        if (!value.running || loadActiveRoom()) return;
+        if (!value?.running || loadActiveRoom()) return;
         const current = configRef.current;
         const room: ActiveRoom = {
           role: current.role,
@@ -440,12 +428,6 @@ export function MultiplayerView({
         setPage((previous) => (previous === "home" ? "room" : previous));
       })
       .catch((error) => console.warn("无法读取联机状态", error));
-
-    getMultiplayerInstallState(gameRoot)
-      .then((state) => {
-        if (alive) setInstallProgress(state);
-      })
-      .catch((error) => console.warn("无法读取 EasyTier 安装状态", error));
 
     return () => {
       alive = false;
@@ -594,50 +576,15 @@ export function MultiplayerView({
   }, [edition, gameRoot, onNotify, page, roomVersion, versionIsolation]);
 
   useEffect(() => {
-    if (gameRunning) return;
     lastAutoPortRef.current = null;
     setAutoLanPort(null);
-  }, [gameRunning]);
+  }, [gameRunning, roomVersion, page === "home"]);
 
   useEffect(() => {
-    if (!isDesktop) return;
-    let disposed = false;
-    const cleanups: Array<() => void> = [];
-    const track = (promise: Promise<() => void>) => {
-      promise
-        .then((cleanup) => {
-          if (disposed) cleanup();
-          else cleanups.push(cleanup);
-        })
-        .catch((error) => console.warn("联机事件订阅失败", error));
-    };
-
-    track(
-      subscribe("multiplayer:status", (next) => {
-        setStatus(next);
-        if (!next.running) {
-          setHosts((current) =>
-            current.map((entry) => (entry.bridgePort ? { ...entry, bridgePort: null } : entry)),
-          );
-        }
-      }),
-    );
-    track(
-      subscribe("multiplayer:log", (payload) => {
-        appendLog(`[${payload.stream}] ${payload.line}`);
-      }),
-    );
-    track(
-      subscribe("multiplayer:install", (payload) => {
-        setInstallProgress(payload);
-      }),
-    );
-
-    return () => {
-      disposed = true;
-      cleanups.forEach((cleanup) => cleanup());
-    };
-  }, [appendLog]);
+    if (status?.running === false) {
+      setHosts(current => current.map(entry => entry.bridgePort ? { ...entry, bridgePort: null } : entry));
+    }
+  }, [status?.running]);
 
   const pingHost = useCallback(async (entry: MultiplayerHost) => {
     const result = await probeMinecraftHost(entry.host, entry.port);
@@ -708,8 +655,7 @@ export function MultiplayerView({
     try {
       await Promise.all([
         pingAll(false),
-        getMultiplayerStatus(gameRoot)
-          .then((val) => setStatus(val))
+        multiplayer.refresh(gameRoot)
           .catch(() => {}),
       ]);
       onNotify("success", "已刷新房间", "成员列表、网络延迟与游戏世界状态已更新。");
@@ -726,12 +672,9 @@ export function MultiplayerView({
       return;
     }
     const hostOverlay = config.hostIpv4 || config.overlayIpv4;
-    const targetHost =
-      hosts.find(
-        (entry) => entry.host === hostOverlay && entry.port === config.hostPort,
-      ) ??
-      hosts.find((entry) => entry.host === hostOverlay) ??
-      hosts[0];
+    const targetHost = hosts.find(
+      (entry) => entry.host === hostOverlay && entry.port === config.hostPort,
+    );
     if (!targetHost || targetHost.bridgePort || autoBridgingRef.current) return;
 
     autoBridgingRef.current = true;
@@ -760,22 +703,31 @@ export function MultiplayerView({
     })();
   }, [page, status?.running, config.hostIpv4, config.overlayIpv4, config.hostPort, hosts, onNotify]);
 
-  const handleInstall = async () => {
+  const installContext = useRef<AbortController | null>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    installContext.current = controller;
+    return () => controller.abort();
+  }, [gameRoot]);
+
+  const handleInstall = useCallback(async () => {
     if (!gameRoot) {
       onNotify("error", "还没有游戏目录", "请先在设置里确认游戏根目录。");
       return;
     }
     setRequestingInstall(true);
     try {
-      const next = await installEasytier(gameRoot);
-      setStatus(next);
-      onNotify("success", "EasyTier 内核已就绪", next.version ?? undefined);
+      const context = installContext.current;
+      const next = await multiplayer.install(gameRoot);
+      if (context?.signal.aborted) return false;
+      if (!next.installed) throw new Error("组件安装不完整，请重试");
+      return true;
     } catch (error) {
-      onNotify("error", "下载 EasyTier 失败", String(error));
+      onNotify("error", "联机组件安装失败，请重试", String(error));
     } finally {
       setRequestingInstall(false);
     }
-  };
+  }, [gameRoot, onNotify]);
 
   const waitForHost = useCallback(
     async (hostIpv4: string, timeoutMs = 15_000): Promise<boolean> => {
@@ -848,8 +800,7 @@ export function MultiplayerView({
           }
         }
         // 2. 彻底停止访客本机的组网内核
-        const next = await stopMultiplayer(gameRoot).catch(() => null);
-        if (next) setStatus(next);
+        await multiplayer.disconnect(gameRoot).catch(() => null);
         setHosts([]);
         setActiveRoom(null);
         setPage("home");
@@ -1068,10 +1019,6 @@ export function MultiplayerView({
           setConfig(next);
         }
       }
-      if (!statusRef.current?.installed) {
-        onNotify("info", "请先下载 EasyTier 内核");
-        return false;
-      }
       if (!gameRoot) {
         onNotify("error", "还没有游戏目录", "请先在设置里确认游戏根目录。");
         return false;
@@ -1092,19 +1039,19 @@ export function MultiplayerView({
       setBusy(mode);
 
       try {
-        const started = await startMultiplayer(gameRoot, next);
-        setStatus(started);
+        if (!statusRef.current?.installed) {
+          if (!(await handleInstall())) return false;
+          // A world may have opened to LAN while the component downloaded.
+          if (!isGuest) next = { ...next, hostPort: configRef.current.hostPort };
+        }
+        await multiplayer.connect(gameRoot, next);
 
         if (isGuest) {
           const rollback = async (title: string, detail: string) => {
             try {
-              setStatus(await stopMultiplayer(gameRoot));
+              await multiplayer.disconnect(gameRoot);
             } catch {
-              setStatus((current) =>
-                current
-                  ? { ...current, running: false, networkName: null, overlayIpv4: null, pid: null }
-                  : current,
-              );
+              await multiplayer.refresh(gameRoot).catch(() => {});
             }
             onNotify("error", title, detail);
             return false;
@@ -1219,6 +1166,7 @@ export function MultiplayerView({
       versionIsolation,
       waitForHost,
       discoverHost,
+      handleInstall,
       pingHost,
     ],
   );
@@ -1251,9 +1199,8 @@ export function MultiplayerView({
       if (!statusRef.current?.running) return;
       setBusy("start");
       try {
-        await stopMultiplayer(gameRoot);
-        const started = await startMultiplayer(gameRoot, next);
-        setStatus(started);
+        await multiplayer.disconnect(gameRoot);
+        await multiplayer.connect(gameRoot, next);
         rememberRoom(next);
         if (!guest) setResourceTick((value) => value + 1);
         onNotify(
@@ -1479,6 +1426,7 @@ export function MultiplayerView({
         hostEntry: info.peer ?? "",
         role: "guest",
         hostPort: info.hostPort,
+        hostVersion: info.hostVersion ?? "",
         hostIpv4: info.hostIpv4,
         resourcePort: info.resourcePort,
         resourceToken: info.resourceToken,
@@ -1524,7 +1472,7 @@ export function MultiplayerView({
     }
 
     setBusy("join");
-    let serverUri = manualServer.trim() || DEFAULT_PUBLIC_SERVER;
+    let serverUri = manualServer.trim() || effectiveServer || DEFAULT_PUBLIC_SERVER;
     if (manualIsCustom && manualCustomServer.trim()) {
       const parsed = parseServerUri(manualCustomServer);
       if (!parsed) {
@@ -1586,8 +1534,7 @@ export function MultiplayerView({
         }
       }
       // 2. 彻底停止 EasyTier 内核与网络组网
-      const next = await stopMultiplayer(gameRoot);
-      setStatus(next);
+      await multiplayer.disconnect(gameRoot);
       autoResumeRef.current = false;
       rememberRoom(null);
       setHosts([]);
@@ -1672,7 +1619,20 @@ export function MultiplayerView({
   const joinPreview = useMemo(() => parseShareCode(joinCode), [joinCode]);
   const running = Boolean(status?.running);
   const installed = Boolean(status?.installed);
-  const kernelIncomplete = !installed && Boolean(status?.version);
+  const openCreate = () => {
+    selectConnectionMode("relay");
+    setConfig((current) => ({
+      ...current,
+      role: "host",
+      hostIpv4: "",
+      hostVersion: selectedVersion,
+      hostPort: DEFAULT_HOST_PORT,
+      networkName: createRoomName(),
+      networkSecret: createRoomPassword(),
+    }));
+    setShowPassword(false);
+    setPage("create");
+  };
   const installing = requestingInstall || Boolean(installProgress?.active);
 
   const portValid =
@@ -1689,8 +1649,8 @@ export function MultiplayerView({
   const hasGlobalAddress = ipv6Addresses.some((item) => item.global);
 
   const createBlockers: string[] = [];
-  if (!installed) createBlockers.push("先下载 EasyTier 内核");
-  if (!roomVersion) createBlockers.push("先选择房间版本");
+
+  if (!roomVersion) createBlockers.push("请先在下载页安装一个游戏版本");
   if (!portValid) createBlockers.push("局域网端口需要是 1–65535");
   if (!passwordValid) createBlockers.push(`房间密码需要 ${ROOM_PASSWORD_MIN}–32 位`);
   if (!config.networkName?.trim()) createBlockers.push("请输入房间名称");
@@ -1705,55 +1665,27 @@ export function MultiplayerView({
     }
   }
 
+  const locked = busy !== null || installing;
+  const actionLabel = installing ? "正在准备联机组件…" :
+    busy === "join" ? "正在连接房主…" : busy === "start" ? "正在创建…" :
+    page === "create" ? (installed ? "创建房间" : "安装组件并创建") :
+    (installed ? "加入房间" : "安装组件并加入");
+
   return (
-    <div className="flex h-full flex-col gap-4 overflow-y-auto p-4 sm:p-6">
+    <div key={page} className="flex h-full flex-col gap-4 overflow-y-auto p-4 sm:p-6">
       <PageHeader
         title="简易联机"
         actions={
           <div className="flex flex-wrap items-center gap-2">
-            <span
-              className={cn(
-                "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px]",
-                running
-                  ? "border-primary/30 bg-primary/10 text-primary"
-                  : installed
-                    ? "border-border/60 bg-muted/20 text-muted-foreground"
-                    : "border-gold/30 bg-gold/10 text-gold",
-              )}
-            >
-              <StatusDot tone={running ? "online" : installed ? "muted" : "warn"} />
-              {running
-                ? "EasyTier 运行中"
-                : installed
-                  ? `EasyTier ${status?.version || "已安装"}`
-                  : kernelIncomplete
-                    ? "内核文件不完整"
-                    : "未安装 EasyTier"}
-            </span>
-
-            {!installed ? (
-              <Button
-                variant="outline"
-                size="sm"
-                className="h-7 gap-1.5 text-[11px]"
-                disabled={installing}
-                onClick={handleInstall}
-              >
-                {installing ? (
-                  <LoaderCircle className="size-3 animate-spin" />
-                ) : (
-                  <Download className="size-3" />
-                )}
-                {installing ? "正在下载内核…" : "一键下载内核"}
-              </Button>
-            ) : null}
-
+            {running && <span className="flex items-center gap-2 text-xs text-primary">
+              <StatusDot tone="online" /> 联机服务运行中
+            </span>}
             {page === "room" ? (
               <Button
                 variant="outline"
                 size="sm"
                 className="h-7 gap-1.5 text-[11px] text-destructive hover:bg-destructive/10"
-                disabled={busy === "stop"}
+                disabled={locked}
                 onClick={handleLeave}
               >
                 {busy === "stop" ? (
@@ -1768,16 +1700,25 @@ export function MultiplayerView({
         }
       />
 
+      {installing && (
+        <div role="status" className="mx-auto flex w-full max-w-2xl items-center gap-2 rounded-xl bg-primary/10 p-3 text-xs">
+          <LoaderCircle className="size-4 animate-spin" />
+          {requestingInstall ? "正在准备联机组件，完成后自动继续" : "正在准备联机组件"}
+          {installProgress?.active && installProgress.totalBytes > 0 &&
+            Math.min(100, Math.floor(100 * installProgress.doneBytes / installProgress.totalBytes)) + "%"}
+        </div>
+      )}
       {page !== "home" && page !== "room" ? (
-        <div className="flex items-center gap-2">
+        <div className="mx-auto flex w-full max-w-2xl items-center gap-2">
           <Button
             variant="ghost"
             size="sm"
             className="h-8 gap-1 px-2 text-muted-foreground hover:text-foreground"
+            disabled={locked}
             onClick={() => setPage("home")}
           >
             <ArrowLeft className="size-3.5" />
-            返回首页
+            返回联机
           </Button>
           <span className="text-xs text-muted-foreground">/</span>
           <span className="text-xs font-medium">
@@ -1787,19 +1728,23 @@ export function MultiplayerView({
       ) : null}
 
       {page === "home" ? (
-        <div className="mx-auto flex w-full max-w-2xl flex-col items-center justify-center gap-6 py-6">
+        <div className="mx-auto flex w-full max-w-2xl flex-col items-center justify-center gap-6 py-6 my-auto">
+          <div className="space-y-2 text-center">
+            <h2 className="text-xl font-semibold">和好友一起玩</h2>
+            <p className="text-sm text-muted-foreground">一人创建房间，其他人用分享码加入。</p>
+          </div>
           <div className="grid w-full gap-4 sm:grid-cols-2">
             <RoleCard
               icon={Network}
-              title="我是房主 · 创建房间"
-              desc="单人游戏开放局域网后开房，好友用分享码加入"
-              onClick={() => setPage("create")}
+              title="创建房间"
+              desc="开放自己的存档，邀请好友一起玩"
+              onClick={openCreate}
             />
             <RoleCard
               icon={Users}
-              title="我是访客 · 加入房间"
-              desc="输入好友的房间名+密码，或粘贴一键分享码"
-              onClick={() => setPage("join")}
+              title="加入房间"
+              desc="已有好友发来的分享码或密码"
+              onClick={() => { setJoinTab("code"); setShowPassword(false); setPage("join"); }}
             />
           </div>
 
@@ -1807,41 +1752,9 @@ export function MultiplayerView({
       ) : null}
 
       {page === "create" ? (
-        <div className="mx-auto w-full max-w-3xl space-y-4">
-          {/* Step 0: 连接方式 */}
+        <fieldset disabled={locked} className="mx-auto min-w-0 w-full max-w-2xl space-y-4">
           <section className="rounded-xl border border-border/70 bg-card/55 p-4">
-            <StepHeader
-              step="0"
-              title="连接方式"
-              detail={config.p2pOnly ? "只允许公网 IP 直连" : "共享节点协助与中继"}
-            />
-            <div className="mt-3 grid gap-2 sm:grid-cols-2">
-              <ModeCard
-                active={config.p2pOnly}
-                icon={Globe}
-                title="IPv4/IPv6 P2P"
-                desc="双方公网 IPv4 或 IPv6 + 回执码交换，强制无中继。"
-                tag="无中继"
-                onClick={() => selectConnectionMode("p2p")}
-              />
-              <ModeCard
-                active={!config.p2pOnly}
-                icon={Server}
-                title="公益节点模式"
-                desc="没有公网 IP 也能用，允许共享节点转发。"
-                tag="有中继"
-                onClick={() => selectConnectionMode("relay")}
-              />
-            </div>
-          </section>
-
-          {/* Step 1: 游戏世界与端口 */}
-          <section className="rounded-xl border border-border/70 bg-card/55 p-4">
-            <StepHeader
-              step="1"
-              title="选择游戏版本与局域网端口"
-              detail={edition === "bedrock" ? "基岩版" : "Java 版"}
-            />
+            <h2 className="text-sm font-semibold">打开要和好友玩的世界 · {edition === "bedrock" ? "基岩版" : "Java 版"}</h2>
             <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-end">
               <div className="min-w-0 flex-1">
                 <FieldLabel>房间版本</FieldLabel>
@@ -1851,7 +1764,7 @@ export function MultiplayerView({
                     disabled={installedVersions.length === 0}
                     onChange={(event) => {
                       const value = event.target.value;
-                      setConfig((current) => ({ ...current, hostVersion: value }));
+                      setConfig((current) => ({ ...current, hostVersion: value, hostPort: DEFAULT_HOST_PORT }));
                     }}
                     className="h-9 w-full appearance-none rounded-lg border border-input bg-background/30 px-2.5 pr-8 text-[12px] outline-none transition-colors focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 disabled:opacity-50"
                   >
@@ -1872,14 +1785,23 @@ export function MultiplayerView({
                 variant="outline"
                 size="sm"
                 className="h-9 shrink-0 gap-1.5 text-[11px]"
-                disabled={!hosted}
+                disabled={!hosted || gameRunning || locked}
                 onClick={() => onLaunchVersion(roomVersion)}
               >
                 <Play className="size-3 fill-current" />
-                启动游戏
+                {gameRunning ? "游戏运行中" : "启动游戏"}
               </Button>
             </div>
 
+            <div className="mt-4 rounded-lg bg-primary/5 p-3 text-xs leading-6">
+              <p className="font-medium">{edition === "java" ? "进入单人世界，按 Esc → 对局域网开放 → 创建局域网世界。" : "在世界设置中启用多人游戏，再进入世界。"}</p>
+              <p aria-live="polite" className="text-muted-foreground">
+                {autoLanPort === config.hostPort ? "已识别游戏端口，可以创建房间了。" :
+                  edition === "java" ? "端口会自动填写。如果没有识别，请展开下方选项，填入游戏聊天栏显示的数字。" : "请核对下方游戏端口。"}
+              </p>
+            </div>
+            <details className="mt-3" open={edition === "bedrock"}>
+              <summary className="cursor-pointer text-xs text-muted-foreground">手动填写端口 · {config.hostPort || "未设置"}</summary>
             <div className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-end">
               <div className="w-full sm:w-44">
                 <FieldLabel>局域网端口</FieldLabel>
@@ -1896,12 +1818,6 @@ export function MultiplayerView({
                         hostPort: Number(raw) || 0,
                       }));
                     }}
-                    onBlur={() =>
-                      setConfig((current) => ({
-                        ...current,
-                        hostPort: portValid ? current.hostPort : 25565,
-                      }))
-                    }
                     className="h-full w-full bg-transparent px-1.5 font-mono text-[14px] outline-none placeholder:text-muted-foreground/35"
                   />
                 </div>
@@ -1912,11 +1828,15 @@ export function MultiplayerView({
                 </div>
               ) : null}
             </div>
+            </details>
           </section>
-
-          {/* Step 2: Astral 房间设置 */}
+          <details className="space-y-3">
+            <summary className="cursor-pointer rounded-xl border border-border/70 px-4 py-3 text-xs text-muted-foreground">
+              高级设置 · {config.p2pOnly ? "纯直连" : settings?.easyTierRelayMode === "manual" ? "指定节点" : "自动连接"} · 房间名与密码
+            </summary>
+          {/* 房间设置 */}
           <section className="rounded-xl border border-border/70 bg-card/55 p-4">
-            <StepHeader step="2" title="房间名称与密码" />
+            <StepHeader step="1" title="房间名称与密码" />
 
             <div className="mt-3 space-y-3">
               <div>
@@ -1985,6 +1905,33 @@ export function MultiplayerView({
                   </Button>
                 </div>
               </div>
+            </div>
+          </section>
+
+          {/* 连接方式 */}
+          <section className="rounded-xl border border-border/70 bg-card/55 p-4">
+            <StepHeader
+              step="2"
+              title="连接方式"
+              detail={config.p2pOnly ? "只允许公网 IP 直连" : "共享节点协助与中继"}
+            />
+            <div className="mt-3 grid gap-2 sm:grid-cols-2">
+              <ModeCard
+                active={config.p2pOnly}
+                icon={Globe}
+                title="IPv4/IPv6 P2P"
+                desc="双方公网 IPv4 或 IPv6 + 回执码交换，强制无中继。"
+                tag="无中继"
+                onClick={() => selectConnectionMode("p2p")}
+              />
+              <ModeCard
+                active={!config.p2pOnly}
+                icon={Server}
+                title="公益节点模式"
+                desc="没有公网 IP 也能用，允许共享节点转发。"
+                tag="有中继"
+                onClick={() => selectConnectionMode("relay")}
+              />
             </div>
           </section>
 
@@ -2096,7 +2043,7 @@ export function MultiplayerView({
             </section>
           ) : null}
 
-          {/* Step 3: EasyTier 协助节点 */}
+          {/* EasyTier 协助节点 */}
           <section
             className={cn(
               "rounded-xl border border-border/70 bg-card/55 p-4",
@@ -2432,17 +2379,18 @@ export function MultiplayerView({
             )}
           </section>
 
+          </details>
           {/* 创建按钮 */}
           <div className="flex flex-wrap items-center justify-end gap-3 rounded-xl border border-border/70 bg-card/55 px-4 py-3">
             {createBlockers.length > 0 ? (
-              <p className="max-w-md text-[10.5px] leading-4 text-gold">
-                提示：{createBlockers.join("；")}
+              <p className="max-w-md text-xs leading-5 text-gold">
+                {createBlockers[0]}
               </p>
-            ) : null}
+            ) : <p className="mr-auto text-xs text-muted-foreground">创建后，把分享码发给好友即可。</p>}
             <Button
               size="sm"
               className="h-9 gap-1.5 px-4 font-medium"
-              disabled={createBlockers.length > 0}
+              disabled={locked || createBlockers.length > 0}
               onClick={handleCreate}
             >
               {busy === "start" ? (
@@ -2450,43 +2398,14 @@ export function MultiplayerView({
               ) : (
                 <Network className="size-3.5" />
               )}
-              立即创建房间
+              {actionLabel}
             </Button>
           </div>
-        </div>
+        </fieldset>
       ) : null}
 
       {page === "join" ? (
-        <div className="mx-auto w-full max-w-2xl space-y-4">
-          <div className="inline-flex rounded-lg border border-border/70 bg-muted/15 p-0.5">
-            <button
-              type="button"
-              aria-pressed={joinTab === "manual"}
-              onClick={() => setJoinTab("manual")}
-              className={cn(
-                "h-7 rounded-md px-3 text-[11px] font-medium transition-colors",
-                joinTab === "manual"
-                  ? "bg-background text-foreground shadow-sm"
-                  : "text-muted-foreground hover:text-foreground",
-              )}
-            >
-              房间名 + 密码加入（Astral 模式）
-            </button>
-            <button
-              type="button"
-              aria-pressed={joinTab === "code"}
-              onClick={() => setJoinTab("code")}
-              className={cn(
-                "h-7 rounded-md px-3 text-[11px] font-medium transition-colors",
-                joinTab === "code"
-                  ? "bg-background text-foreground shadow-sm"
-                  : "text-muted-foreground hover:text-foreground",
-              )}
-            >
-              一键分享码加入
-            </button>
-          </div>
-
+        <fieldset disabled={locked} className="mx-auto min-w-0 w-full max-w-2xl space-y-4">
           {joinTab === "manual" ? (
             <section className="rounded-xl border border-border/70 bg-card/55 p-4 space-y-3.5">
               <div>
@@ -2523,9 +2442,10 @@ export function MultiplayerView({
                 </div>
               </div>
 
-              <div>
-                <div className="flex items-center justify-between">
-                  <FieldLabel>协助节点（需与房主保持一致）</FieldLabel>
+              <details>
+                <summary className="cursor-pointer text-xs text-muted-foreground">高级设置 · 自选协助节点</summary>
+                <div className="mt-2 flex items-center justify-between">
+                  <FieldLabel>协助节点</FieldLabel>
                   <button
                     type="button"
                     onClick={() => setManualIsCustom(!manualIsCustom)}
@@ -2554,6 +2474,7 @@ export function MultiplayerView({
                       onChange={(e) => setManualServer(e.target.value)}
                       className="h-9 w-full appearance-none rounded-lg border border-input bg-background/30 px-2.5 pr-8 text-[11.5px] font-mono outline-none transition-colors focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30"
                     >
+                      <option value="">跟随网络设置</option>
                       {["官方推荐", "国内社区", "海外跨境", "自建节点"].map((groupName) => {
                         const items = allServers.filter(
                           (s) =>
@@ -2578,7 +2499,7 @@ export function MultiplayerView({
                     <ChevronDown className="pointer-events-none absolute top-1/2 right-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
                   </div>
                 )}
-              </div>
+              </details>
 
               <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/40 pt-3">
                 <p className="text-[10px] text-muted-foreground">
@@ -2589,8 +2510,7 @@ export function MultiplayerView({
                 <Button
                   className="h-8 gap-1.5"
                   disabled={
-                    !installed ||
-                    busy === "join" ||
+                    locked ||
                     !manualRoomName.trim() ||
                     !isRoomPassword(manualRoomSecret)
                   }
@@ -2601,47 +2521,38 @@ export function MultiplayerView({
                   ) : (
                     <ArrowRight className="size-3.5" />
                   )}
-                  {busy === "join" ? "正在连接…" : "加入房间"}
+                  {actionLabel}
                 </Button>
               </div>
             </section>
           ) : (
             <section className="rounded-xl border border-border/70 bg-card/55 p-4 space-y-3">
-              <FieldLabel>粘贴房主分享码</FieldLabel>
+              <div className="flex items-center justify-between">
+                <label htmlFor="room-invite" className="text-sm font-medium">好友的分享码</label>
+                <Button size="sm" variant="outline" disabled={locked} onClick={async () => {
+                  try {
+                    setJoinCode((await navigator.clipboard.readText()).trim());
+                  } catch {
+                    onNotify("info", "请在输入框中手动粘贴分享码");
+                  }
+                }}><ClipboardPaste className="size-4" /> 粘贴</Button>
+              </div>
               <textarea
+                id="room-invite"
+                disabled={locked}
                 value={joinCode}
                 onChange={(event) => setJoinCode(event.target.value)}
                 rows={3}
-                placeholder="cobble-mp://join?name=..."
+                placeholder="在这里粘贴好友发来的完整分享码"
                 className="w-full resize-none rounded-lg border border-input bg-transparent px-2.5 py-2 font-mono text-[11px] leading-5 outline-none placeholder:text-muted-foreground/50 focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30"
               />
 
               {joinPreview ? (
-                <div className="grid gap-2 rounded-lg border border-border/50 bg-muted/15 px-3 py-2.5 sm:grid-cols-3">
-                  <div>
-                    <p className="text-[9px] text-muted-foreground/70">房间名称</p>
-                    <p className="font-mono text-[11px] font-medium truncate">{joinPreview.networkName}</p>
-                  </div>
-                  <div>
-                    <p className="text-[9px] text-muted-foreground/70">游戏版本</p>
-                    <p className="font-mono text-[11px] truncate">{joinPreview.hostVersion || "未指定"}</p>
-                  </div>
-                  <div>
-                    <p className="text-[9px] text-muted-foreground/70">局域网端口</p>
-                    <p className="font-mono text-[11px]">{joinPreview.hostPort}</p>
-                  </div>
-                  <div className="border-t border-border/40 pt-2 sm:col-span-3">
-                    <p
-                      className={cn(
-                        "text-[10px] leading-4",
-                        joinPreview.mode === "p2p" ? "text-primary" : "text-muted-foreground",
-                      )}
-                    >
-                      {joinPreview.mode === "p2p"
-                        ? "IPv4/IPv6 P2P：不经过公益中继。加入后把本机回执码发给房主，房主登记后才会建立直连。"
-                        : `公益节点：本机 ${effectiveServer}；同时尝试房主节点 ${joinPreview.publicServer ?? DEFAULT_PUBLIC_SERVER} 与公共交汇节点。`}
-                    </p>
-                  </div>
+                <div role="status" className="space-y-1 rounded-lg bg-primary/5 p-3 text-xs">
+                  <p className="truncate font-medium">{joinPreview.networkName} · {joinPreview.hostVersion || "版本未指定"}</p>
+                  <p className="text-muted-foreground">{joinPreview.p2pOnly
+                    ? "这是直连房间，加入后请将回执码发回房主。"
+                    : "已识别分享码，请确认邀请来自你信任的好友。"}</p>
                 </div>
               ) : joinCode.trim() ? (
                 <p className="text-[10.5px] text-destructive">无法解析该分享码，请确认是否完整。</p>
@@ -2650,7 +2561,7 @@ export function MultiplayerView({
               <div className="flex justify-end pt-2">
                 <Button
                   className="h-8 gap-1.5"
-                  disabled={!joinPreview || !installed || busy === "join"}
+                  disabled={!joinPreview || locked}
                   onClick={() => void handleJoinByCode()}
                 >
                   {busy === "join" ? (
@@ -2658,16 +2569,21 @@ export function MultiplayerView({
                   ) : (
                     <ArrowRight className="size-3.5" />
                   )}
-                  {busy === "join" ? "正在加入…" : "加入房间"}
+                  {actionLabel}
                 </Button>
               </div>
             </section>
           )}
-        </div>
+          <Button variant="ghost" size="sm" disabled={locked}
+            onClick={() => setJoinTab(joinTab === "code" ? "manual" : "code")}>
+            {joinTab === "code" ? "没有分享码？用房间名和密码加入" : "改用分享码加入"}
+          </Button>
+        </fieldset>
       ) : null}
 
       {page === "room" ? (
         <MultiplayerRoom
+          edition={edition}
           gameRoot={gameRoot}
           installedVersions={installedVersions}
           onRefreshInstalled={onRefreshInstalled}

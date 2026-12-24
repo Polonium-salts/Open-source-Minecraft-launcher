@@ -1,3 +1,4 @@
+import { useService } from "../core/react";
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import {
   Boxes,
@@ -29,8 +30,6 @@ import {
   typeTone,
 } from "../lib/format";
 import {
-  deleteBedrockVersion,
-  deleteVersion,
   getBedrockStatus,
   getBedrockVersions,
 } from "../lib/backend";
@@ -136,6 +135,7 @@ export function VersionSelectView({
   onDeleteVersion,
   onNotify,
 }: VersionSelectViewProps) {
+  const versions = useService("versions");
   const [filter, setFilter] = useState<UnifiedFilter>("all");
   const [query, setQuery] = useState("");
   const deferredQuery = useDeferredValue(query);
@@ -179,7 +179,7 @@ export function VersionSelectView({
     try {
       for (const id of leftovers) {
         try {
-          await deleteBedrockVersion(id, gameRoot);
+          await versions.remove(gameRoot, id, "bedrock");
         } catch (error) {
           failed.push(`${id}: ${String(error)}`);
         }
@@ -987,9 +987,9 @@ export function VersionSelectView({
                       );
                     } else {
                       if (deletingItem.edition === "java") {
-                        await deleteVersion(gameRoot, deletingItem.id);
+                        await versions.remove(gameRoot, deletingItem.id, "java");
                       } else {
-                        await deleteBedrockVersion(bdsVer, gameRoot);
+                        await versions.remove(gameRoot, bdsVer, "bedrock");
                       }
                       onNotify?.("success", "删除成功", `已成功删除版本 ${deletingItem.name}`);
                     }

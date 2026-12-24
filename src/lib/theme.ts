@@ -1,7 +1,11 @@
+import { applyPattern, applyTheme, M3_SCHEMES } from "cerlui-kit2/theme";
 import type { LauncherSettings } from "./types.ts";
 
-/** DaisyUI v5 default dark primary accent. */
-export const DEFAULT_ACCENT = "#605dff";
+export const DEFAULT_ACCENT = M3_SCHEMES.baseline.dark.primary;
+
+export function schemeKey(key: LauncherSettings["colorScheme"]) {
+  return key && Object.prototype.hasOwnProperty.call(M3_SCHEMES, key) ? key : "baseline";
+}
 
 const HEX_PATTERN = /^#[0-9a-fA-F]{6}$/;
 
@@ -82,29 +86,22 @@ export function getLightModePrimary(hex: string): string {
   return "#" + rgbParts.map((x) => x.toString(16).padStart(2, "0")).join("");
 }
 
-const CUSTOM_ACCENT_TOKENS = [
-  "--primary",
-  "--primary-rgb",
-  "--primary-foreground",
-  "--primary-fg-rgb",
-  "--color-primary",
-  "--color-primary-rgb",
-  "--color-primary-content",
-  "--color-primary-content-rgb",
-  "--ring",
-  "--ring-rgb",
-  "--sidebar-primary",
-  "--sidebar-primary-foreground",
-  "--sidebar-ring",
-  "--chart-1",
-] as const;
+// Chromium 108 needs numeric RGB channels for opacity utilities.
+const channels: Record<string, string> = {
+  background: "surface", foreground: "onSurface", card: "surfaceContainerLow",
+  popover: "surfaceContainerHigh", secondary: "surfaceContainerHigh",
+  "secondary-fg": "onSurface", muted: "surfaceContainer", "muted-fg": "onSurfaceVariant",
+  accent: "primaryContainer", "accent-fg": "onPrimaryContainer", border: "outlineVariant",
+  input: "outline", sidebar: "surfaceContainerLow", "sidebar-accent": "primaryContainer",
+  diamond: "tertiary", "grass-bright": "primary",
+};
 
 export function applyThemeToDom(settings: LauncherSettings): void {
   if (typeof document === "undefined") return;
 
   const root = document.documentElement;
   const rawCustom = (settings.customThemeColor ?? "").trim();
-  const hasCustomAccent = HEX_PATTERN.test(rawCustom) && rawCustom.toLowerCase() !== DEFAULT_ACCENT;
+  const hasCustomAccent = HEX_PATTERN.test(rawCustom);
 
   const mode = settings.themeMode ?? "dark";
   const isDark =
@@ -113,36 +110,30 @@ export function applyThemeToDom(settings: LauncherSettings): void {
       typeof window !== "undefined" &&
       window.matchMedia("(prefers-color-scheme: dark)").matches);
 
-  // 1. Keep DaisyUI's native light/dark themes intact unless the user explicitly picks a custom accent.
+  const key = schemeKey(settings.colorScheme);
+  const resolved = isDark ? "dark" : "light";
+  applyPattern(M3_SCHEMES[key].pattern, root);
+  const palette = applyTheme(key, resolved, root);
+  const primary = hasCustomAccent ? (isDark ? rawCustom : getLightModePrimary(rawCustom)) : palette.primary;
+  const foreground = hasCustomAccent ? readableForeground(primary) : palette.onPrimary;
+  root.style.setProperty("--md-sys-color-primary", primary);
+  root.style.setProperty("--md-sys-color-on-primary", foreground);
   if (hasCustomAccent) {
-    const { color, fg } = getEffectivePrimaryColor(settings);
-    const activeColor = isDark ? color : getLightModePrimary(color);
-    const activeFg = isDark ? fg : "#ffffff";
-    const primaryRgb = hexToRgb(activeColor);
-    const primaryFgRgb = hexToRgb(activeFg === "#ffffff" ? "#ffffff" : "#0b1408");
-
-    root.style.setProperty("--primary", activeColor);
-    root.style.setProperty("--primary-rgb", primaryRgb);
-    root.style.setProperty("--primary-foreground", activeFg);
-    root.style.setProperty("--primary-fg-rgb", primaryFgRgb);
-    root.style.setProperty("--color-primary", activeColor);
-    root.style.setProperty("--color-primary-rgb", primaryRgb);
-    root.style.setProperty("--color-primary-content", activeFg);
-    root.style.setProperty("--color-primary-content-rgb", primaryFgRgb);
-    root.style.setProperty("--ring", activeColor);
-    root.style.setProperty("--ring-rgb", primaryRgb);
-    root.style.setProperty("--sidebar-primary", activeColor);
-    root.style.setProperty("--sidebar-primary-foreground", activeFg);
-    root.style.setProperty("--sidebar-ring", activeColor);
-    root.style.setProperty("--chart-1", activeColor);
-  } else {
-    for (const token of CUSTOM_ACCENT_TOKENS) {
-      root.style.removeProperty(token);
-    }
+    const rgb = hexToRgb(primary).split(", ").map(Number);
+    const base = hexToRgb(palette.surface).split(", ").map(Number);
+    const tint = isDark ? 0.32 : 0.15;
+    const container = rgb.map((channel, i) => Math.round(channel * tint + base[i] * (1 - tint))).join(", ");
+    root.style.setProperty("--md-sys-color-primary-container", "rgb(" + container + ")");
+    root.style.setProperty("--md-sys-color-on-primary-container", palette.onSurface);
   }
-
-  // 2. Light / Dark mode (drives DaisyUI `[data-theme]`)
-  root.setAttribute("data-theme", isDark ? "dark" : "light");
+  for (const [token, role] of Object.entries(channels)) {
+    root.style.setProperty("--" + token + "-rgb", hexToRgb(palette[role]));
+  }
+  for (const token of ["primary", "color-primary", "ring", "grass-bright"]) {
+    root.style.setProperty("--" + token + "-rgb", hexToRgb(primary));
+  }
+  root.style.setProperty("--primary-fg-rgb", hexToRgb(foreground));
+  root.style.setProperty("--color-primary-content-rgb", hexToRgb(foreground));
   if (isDark) {
     root.classList.add("dark");
     root.classList.remove("light");

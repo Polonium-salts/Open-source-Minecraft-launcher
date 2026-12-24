@@ -127,7 +127,8 @@ export function joinPath(root: string, ...parts: string[]): string {
   if (!root) return parts.join("/");
   const separator = root.includes("\\") ? "\\" : "/";
   const base = root.replace(/[\\/]+$/, "");
-  return [base, ...parts].join(separator);
+  const children = parts.map(part => part.replace(/^[\\/]+/, "").replace(/[\\/]+/g, separator));
+  return [base, ...children].join(separator);
 }
 
 export function classNames(...values: Array<string | false | null | undefined>): string {

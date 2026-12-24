@@ -20,7 +20,7 @@ use tokio::fs;
 use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 
 use super::error::DownloadError;
-use super::limit::{consume, try_acquire_thread};
+use super::limit::{acquire_thread, consume};
 use super::types::{
     HARD_SEGMENT_DEADLINE, SEGMENT_IDLE_TIMEOUT, SEGMENT_MAX_ATTEMPTS, SEGMENT_RESPLIT_MIN,
     SEGMENT_RETRY_BACKOFF_MAX, SEGMENT_SLOW_GRACE, SLOW_STREAM_RATE_BYTES, SLOW_STREAM_WINDOW,
@@ -40,6 +40,7 @@ pub async fn probe_range_support(
     url: &str,
     expected_size: Option<u64>,
 ) -> Result<Option<RangeProbe>, DownloadError> {
+    let _slot = acquire_thread().await;
     let probe = client
         .get(url)
         .header(reqwest::header::ACCEPT_ENCODING, "identity")
@@ -120,20 +121,22 @@ pub async fn probe_range_support(
     Ok(None)
 }
 
-/// 初始切分：把总长度 `total` 切成 `max_threads` 个连续分片。
-///
-/// 后续由引擎的��享任务队列持续细分（`split_range`），所以这里不需要
-/// 切得太细——切得太碎会让小文件产生大量 RTT 开销。
+/// Separate request size from concurrency: larger downloads keep a backlog
+/// so fast connections can pick up additional ranges.
 pub fn compute_segments(total: u64, max_threads: usize) -> Vec<(u64, u64)> {
     if total == 0 {
         return Vec::new();
     }
-    let count = max_threads.clamp(1, 64) as u64;
+    let workers = max_threads.clamp(1, 64) as u64;
+    // Queue extra work for fast connections, while bounding metadata for huge files.
+    let count = workers
+        .max(total.div_ceil(8 * 1024 * 1024).min(512))
+        .min((total / super::types::MIN_SEGMENT_SIZE).max(1));
     let chunk = total.div_ceil(count).max(1);
     let mut ranges = Vec::with_capacity(count as usize);
     let mut start = 0u64;
     while start < total {
-        let end = (start + chunk - 1).min(total - 1);
+        let end = start.saturating_add(chunk - 1).min(total - 1);
         ranges.push((start, end));
         start = end + 1;
     }
@@ -166,7 +169,7 @@ pub fn parse_content_range_total(header_value: &str) -> Option<u64> {
 pub fn recommended_segments(size: Option<u64>, max_threads: usize) -> u32 {
     match size {
         Some(total) if total >= super::types::MIN_MULTITHREAD_SIZE && max_threads > 1 => {
-            compute_segments(total, max_threads).len() as u32
+            compute_segments(total, max_threads).len().min(max_threads) as u32
         }
         None if max_threads > 1 => max_threads.clamp(1, 16) as u32,
         _ => 1,
@@ -180,17 +183,6 @@ pub enum RangeOutcome {
     Complete(u32),
     /// 分片在 50% 处被切边终止，两个半段应由调用方重新入队。
     Resplit((u64, u64), (u64, u64)),
-}
-
-/// 分片进度信号：已写字节累计值 + 本次落盘起始偏移。
-///
-/// 起始偏移只在 `bytes` 真正提交到 `.part` 之后才发送，接收方据此可以
-/// 按顺序把字节摊平到旁车包并增量计算哈希。
-#[derive(Debug, Clone, Copy)]
-pub struct RangeSignal {
-    pub written: u64,
-    pub start: u64,
-    pub len: u64,
 }
 
 /// 单个分片的下载 worker：把 `bytes={start}-{end}` 写入 `.part` 的对应偏移。
@@ -215,15 +207,14 @@ pub(super) async fn fetch_range_into(
     start: u64,
     end: u64,
     shared: &AtomicU64,
-    tx: &tokio::sync::mpsc::UnboundedSender<RangeSignal>,
+    total: u64,
     allow_resplit: bool,
 ) -> Result<RangeOutcome, DownloadError> {
     // PCL2 `NetTaskThreadCount`: every Range worker counts towards the global cap.
-    let _thread = try_acquire_thread();
     let seg_len = end - start + 1;
     let mut written: u64 = 0;
     let mut last_err: Option<DownloadError> = None;
-    let started = Instant::now();
+    let mut started = None;
     // 整片没有任何有效字节的最长时间 / 最低速率。
     //
     // 旧实现在这里给了 3×30 秒（MAX_RETRIES × SEGMENT_IDLE_TIMEOUT），一个
@@ -237,8 +228,10 @@ pub(super) async fn fetch_range_into(
         if attempt > 0 {
             tokio::time::sleep(segment_backoff(attempt - 1)).await;
         }
+        let _slot = acquire_thread().await;
+        let started = *started.get_or_insert_with(Instant::now);
         // 分片级停滞：迟迟没有有效进展就交还控制权。
-        if started.elapsed() >= SEGMENT_SLOW_GRACE {
+        if super::limit::speed_limit().is_none() && started.elapsed() >= SEGMENT_SLOW_GRACE {
             let progress = written as f64 / started.elapsed().as_secs_f64().max(0.001);
             if progress < floor_rate {
                 if written == 0 {
@@ -264,8 +257,11 @@ pub(super) async fn fetch_range_into(
         let mut slow_line: Option<DownloadError> = None;
         let mut resplit_at: Option<u64> = None;
         let hard_deadline = started + HARD_SEGMENT_DEADLINE;
+        let mut writer = None;
         let res: Result<bool, DownloadError> = async {
-            let mut stream = open_range(client, url, offset, end).await?.bytes_stream();
+            let mut stream = open_range(client, url, offset, end, total)
+                .await?
+                .bytes_stream();
             let mut file = fs::OpenOptions::new()
                 .write(true)
                 .open(part)
@@ -281,10 +277,11 @@ pub(super) async fn fetch_range_into(
                 }
             })?;
 
+            let file = writer.insert(file);
             loop {
                 // 硬时限：整次抓取（含所有重试）不得超过 `HARD_SEGMENT_DEADLINE`，
                 // 防止"每 25 秒来一小块"的服务器把分片永久占住。
-                if Instant::now() >= hard_deadline {
+                if super::limit::speed_limit().is_none() && Instant::now() >= hard_deadline {
                     return Err(DownloadError::SegmentDeadline {
                         url: url.to_string(),
                         secs: HARD_SEGMENT_DEADLINE.as_secs(),
@@ -317,16 +314,11 @@ pub(super) async fn fetch_range_into(
                         source,
                     })?;
                 written_this_attempt += len;
-                let current = shared.fetch_add(len, Ordering::Relaxed) + len;
-                let _ = tx.send(RangeSignal {
-                    written: current,
-                    start: offset + written_this_attempt - len,
-                    len,
-                });
+                shared.fetch_add(len, Ordering::Relaxed);
 
                 // 低速判定：爬坡期后速率不足则换连接；若已过半则对半切分。
                 let elapsed = attempt_started.elapsed();
-                if elapsed >= SLOW_STREAM_WINDOW {
+                if super::limit::speed_limit().is_none() && elapsed >= SLOW_STREAM_WINDOW {
                     let rate = written_this_attempt as f64 / elapsed.as_secs_f64().max(0.001);
                     if rate < SLOW_STREAM_RATE_BYTES {
                         let floored = rate as u64;
@@ -344,19 +336,13 @@ pub(super) async fn fetch_range_into(
             }
 
             if written_this_attempt == remaining {
-                file.flush()
-                    .await
-                    .map_err(|source| DownloadError::SegmentFlush {
-                        path: part.display().to_string(),
-                        source,
-                    })?;
                 return Ok(true);
-            }
-            if let Some(slow) = slow_line {
-                return Err(slow);
             }
             if resplit_at.is_some() {
                 return Err(DownloadError::SegmentResplit);
+            }
+            if let Some(slow) = slow_line {
+                return Err(slow);
             }
             Err(DownloadError::SegmentShort {
                 expected: remaining,
@@ -365,7 +351,21 @@ pub(super) async fn fetch_range_into(
         }
         .await;
 
+        // A retry starts at the received offset. Flush even after a transport
+        // error, before acknowledging a prefix or reopening at that offset.
+        if let Some(mut file) = writer {
+            file.flush()
+                .await
+                .map_err(|source| DownloadError::SegmentFlush {
+                    path: part.display().to_string(),
+                    source,
+                })?;
+        }
+        drop(_slot);
         match res {
+            Err(error @ (DownloadError::SegmentWrite { .. } | DownloadError::Incomplete)) => {
+                return Err(error);
+            }
             // `true` 同时出现在 Ok 与错误恢复两种结局里；"是否写完"始终由
             // `written` 与 `seg_len` 的比较决定。
             Ok(_) => {
@@ -437,6 +437,7 @@ async fn open_range(
     url: &str,
     start: u64,
     end: u64,
+    total: u64,
 ) -> Result<reqwest::Response, DownloadError> {
     let response = client
         .get(url)
@@ -473,6 +474,15 @@ async fn open_range(
             url: url.to_string(),
             status: response.status().as_u16(),
         });
+    }
+    let expected = format!("bytes {start}-{end}/{total}");
+    if response
+        .headers()
+        .get(reqwest::header::CONTENT_RANGE)
+        .and_then(|v| v.to_str().ok())
+        != Some(expected.as_str())
+    {
+        return Err(DownloadError::Incomplete);
     }
     Ok(response)
 }

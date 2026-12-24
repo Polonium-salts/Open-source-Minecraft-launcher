@@ -1,3 +1,4 @@
+import { useCordis } from "../core/react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
@@ -25,7 +26,8 @@ import {
 import { open as openDialog } from "@/lib/desktop";
 import { cn } from "cn";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { Button, CerlButton } from "@/components/ui/button";
+import { TonalCard } from "@/components/ui/card";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -48,7 +50,6 @@ import {
   fetchHomePage,
   getBedrockStatus,
   isDesktop,
-  launchBedrock,
   openExternalUrl,
   openFolderPath,
   readHomePageFile,
@@ -92,6 +93,7 @@ interface RuntimeView {
 }
 
 interface HomeViewProps {
+  onPickVersion: (id: string) => void;
   installed: InstalledVersion[];
   selectedVersion: string;
   playerName: string;
@@ -453,6 +455,7 @@ function NewsSkeleton() {
 }
 
 export function HomeView({
+  onPickVersion,
   installed,
   selectedVersion,
   playerName,
@@ -478,6 +481,7 @@ export function HomeView({
   onOpenAccount,
   onSelectAccount,
 }: HomeViewProps) {
+  const ctx = useCordis();
   const { t, language } = useI18n();
   const [bedrockStatus, setBedrockStatus] = useState<BedrockStatus | null>(null);
   const [bedrockLaunching, setBedrockLaunching] = useState(false);
@@ -668,7 +672,7 @@ export function HomeView({
           : activeBedrockVersion;
       // 基岩版只认微软登录：LittleSkin 在这里按离线处理。
       const currentName = msActive ? msActive.name : playerName;
-      const msg = await launchBedrock(target, gameRoot, !msActive, currentName);
+      const msg = await ctx.game.launchBedrock(target, gameRoot, currentName);
       onNotify?.("success", "基岩版启动 / 自动程序处理中", msg);
       await refreshBedrockStatus();
     } catch (e) {
@@ -724,9 +728,9 @@ export function HomeView({
     try {
       const raw = mode === "local" ? await readHomePageFile(source) : await fetchHomePage(source);
       if (looksLikePclHomepage(raw, source)) {
-        const { color: accent } = getEffectivePrimaryColor({
+        const accent = document.documentElement.style.getPropertyValue("--md-sys-color-primary") || getEffectivePrimaryColor({
           customThemeColor: settings?.customThemeColor ?? "",
-        });
+        }).color;
         const themeMode = settings?.themeMode ?? "dark";
         const dark =
           themeMode === "dark" ||
@@ -761,6 +765,7 @@ export function HomeView({
       setHomeLoading(false);
     }
   }, [
+    settings?.colorScheme,
     settings?.customThemeColor,
     settings?.homePageLocalPath,
     settings?.homePageMode,
@@ -1176,30 +1181,45 @@ export function HomeView({
             {newsLoading && news.length === 0 ? (
               <NewsSkeleton />
             ) : newsError && news.length === 0 ? (
-              <div className="grid min-h-[420px] place-items-center px-8 py-12 text-center">
-                <div className="max-w-xs">
-                  <div className="mx-auto flex size-10 items-center justify-center rounded-lg border border-gold/25 bg-gold/10">
-                    <AlertTriangle className="size-4 text-gold" />
+              <div className="space-y-6 p-5">
+                <TonalCard>
+                  <div className="space-y-3 p-2">
+                    <Newspaper className="size-7 text-primary" />
+                    <h2 className="text-lg font-semibold">{t("更新新闻暂时不可用")}</h2>
+                    <p className="text-[13px] leading-5 text-muted-foreground">
+                      {t("无法连接 Mojang 更新服务。检查网络后重试，不影响启动游戏。")}
+                    </p>
+                    <div className="flex flex-wrap items-center gap-3">
+                      <CerlButton variant="tonal" onClick={() => void loadNews(true)} icon={<RefreshCw size={16} />}>
+                        {t("重新加载")}
+                      </CerlButton>
+                      <details className="text-xs text-muted-foreground">
+                        <summary>{t("错误详情")}</summary>
+                        <p className="mt-2 break-all font-mono">{newsError}</p>
+                      </details>
+                    </div>
                   </div>
-                  <h2 className="mt-4 text-[15px] font-medium">{t("更新新闻暂时不可用")}</h2>
-                  <p className="mt-1.5 text-[11.5px] leading-5 text-muted-foreground">
-                    {t("无法连接 Mojang 更新服务。检查网络后重试，不影响启动游戏。")}
-                  </p>
-                  <p
-                    className="mt-2 break-words font-mono text-[10px] text-muted-foreground/60"
-                    title={newsError}
-                  >
-                    {newsError}
-                  </p>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    className="mt-4 gap-2"
-                    onClick={() => void loadNews(true)}
-                  >
-                    <RefreshCw className="size-3.5" />
-                    {t("重新加载")}
-                  </Button>
+                </TonalCard>
+                <div>
+                  <div className="mb-3 flex items-center justify-between">
+                    <h2 className="text-sm font-semibold">{t("本地 Java 版本")}</h2>
+                    <Button variant="ghost" size="sm" className="text-primary" onClick={onOpenVersionSelect}>
+                      <Layers3 />{t("版本选择")}
+                    </Button>
+                  </div>
+                  {installed.length === 0 && <p className="text-xs text-muted-foreground">{t("尚未安装 Java 版本")}</p>}
+                  <div className="grid gap-2">
+                    {installed.slice(0, 5).map(version => (
+                      <button type="button" key={version.id} onClick={() => onPickVersion(version.id)}
+                        aria-pressed={selectedVersion === version.id} disabled={isLaunching || isRunning || bedrockLaunching}
+                        className="flex items-center gap-3 rounded-xl bg-muted px-4 py-3 text-left text-sm transition-colors hover:bg-secondary aria-pressed:bg-accent aria-pressed:text-accent-foreground disabled:opacity-60">
+                        <img className="size-8 [image-rendering:pixelated]" src="/icons/minecraft/grass_block.png" alt="" />
+                        <span className="min-w-0 flex-1 truncate">{version.id}</span>
+                        {version.loader && <span className="text-xs">{version.loader}</span>}
+                        {selectedVersion === version.id && <Check className="size-4" />}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               </div>
             ) : activeNews ? (
@@ -1276,8 +1296,8 @@ export function HomeView({
                           aria-current={active ? "true" : undefined}
                           className={cn(
                             "group flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left outline-none transition-colors",
-                            "hover:bg-accent/50 focus-visible:ring-2 focus-visible:ring-ring/60",
-                            active && "bg-accent/60",
+                            "focus-visible:ring-2 focus-visible:ring-ring/60",
+                            active ? "bg-accent text-accent-foreground" : "hover:bg-muted",
                           )}
                         >
                           <div className="h-9 w-14 shrink-0 overflow-hidden rounded-[5px] border border-border/60 bg-background/60">
@@ -1287,13 +1307,13 @@ export function HomeView({
                             <p
                               lang="en"
                               className={cn(
-                                "truncate text-[11.5px] text-foreground/85",
-                                active && "text-foreground",
+                                "truncate text-[11.5px]",
+                                !active && "text-foreground/85",
                               )}
                             >
                               {note.title}
                             </p>
-                            <p className="mt-0.5 text-[10px] text-muted-foreground">
+                            <p className={cn("mt-0.5 text-[10px]", active ? "opacity-85" : "text-muted-foreground")}>
                               {t(channelLabel(note))}
                               <span className="mx-1.5 text-border">/</span>
                               {formatDate(
@@ -1344,7 +1364,7 @@ export function HomeView({
           }}
         >
           {/* Unified Player Profile */}
-          <div>
+          <div className="cerl-profile">
             <input
               ref={fileInputRef}
               type="file"
@@ -1367,7 +1387,7 @@ export function HomeView({
                   : undefined
               }
               className={cn(
-                "group relative size-[168px] overflow-hidden rounded-xl border border-border/80 media-surface grass-glow select-none transition-all",
+                "group relative mx-auto size-[144px] overflow-hidden rounded-[28px] border border-border/80 media-surface grass-glow select-none transition-all",
                 isOffline &&
                   "cursor-pointer hover:border-primary/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2",
               )}
@@ -1437,11 +1457,11 @@ export function HomeView({
               </button>
             ) : null}
 
-            <div className="mt-3.5 min-w-0">
+            <div className="mt-3.5 min-w-0 text-center">
               <p className="truncate text-[19px] font-semibold leading-tight tracking-[-0.01em]">
                 {account?.signedIn ? account.name : playerName.trim() || t("未命名玩家")}
               </p>
-              <p className="mt-1 flex items-center gap-1.5 text-[10.5px] text-muted-foreground">
+              <p className="mt-1 flex items-center justify-center gap-1.5 text-[11px] text-muted-foreground">
                 <span className="size-1.5 rounded-[1px] bg-primary/80" />
                 {msActive
                   ? t("正版账户 · Java 与基岩版共用 · XUID {xuid}", {
@@ -1631,7 +1651,7 @@ export function HomeView({
               <Button
                 type="button"
                 size="lg"
-                variant={isRunning || isWindowPending ? "outline" : "default"}
+                variant={isRunning || isWindowPending ? "destructive" : "default"}
                 onClick={handlePrimaryAction}
                 disabled={
                   (isPreparing ||
@@ -1641,10 +1661,8 @@ export function HomeView({
                   !isWindowPending
                 }
                 className={cn(
-                  "h-16 w-full rounded-xl text-[16px] font-semibold tracking-[-0.01em]",
-                  isRunning || isWindowPending
-                    ? "border-destructive/35 bg-destructive/10 text-destructive hover:bg-destructive/15 hover:text-destructive"
-                    : "shadow-[0_18px_44px_-24px_var(--primary)]",
+                  "h-12 w-full gap-2 px-6 text-sm font-medium tracking-[0.1px]",
+                  "shadow-none",
                   (isPreparing || bedrockLaunching) && "disabled:opacity-100",
                 )}
               >
@@ -1664,8 +1682,10 @@ export function HomeView({
                   value={percent ?? 30}
                   aria-label="启动进度"
                   className={cn(
-                    "pointer-events-none absolute inset-x-4 bottom-2 h-0.5 w-auto bg-primary-foreground/20",
-                    "[&_[data-slot=progress-indicator]]:bg-primary-foreground",
+                    "pointer-events-none absolute inset-x-4 bottom-2 h-0.5 w-auto",
+                    isWindowPending
+                      ? "bg-destructive-foreground/20 [--md-sys-color-primary:var(--destructive-foreground)]"
+                      : "bg-primary-foreground/20 [--md-sys-color-primary:var(--primary-foreground)]",
                     percent === null && "animate-pulse",
                   )}
                 />

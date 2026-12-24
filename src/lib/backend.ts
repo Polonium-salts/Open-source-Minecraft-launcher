@@ -181,6 +181,10 @@ export async function setDownloadSpeedLimit(
 
 /** 引擎任务注册表中单个活跃下载的视图（PCL2 `NetFile` 状态机）。 */
 export interface DownloadTaskView {
+  id: number;
+  doneBytes: number;
+  totalBytes: number;
+  verifying: boolean;
   name: string;
   state: "waiting" | "loading" | "finished" | "failed" | "canceled";
   progress: number;
@@ -191,6 +195,8 @@ export interface DownloadTaskView {
 
 /** PCL2 `NetManagerClass` state. */
 export interface DownloadStats {
+  transferredBytes: number;
+  recentTasks: DownloadTaskView[];
   speedLimitBps: number | null;
   activeThreads: number;
   threadLimit: number;
@@ -205,6 +211,8 @@ export async function getDownloadStats(): Promise<DownloadStats> {
       activeThreads: 0,
       threadLimit: 0,
       speedLimitLowBps: 256 * 1024,
+      transferredBytes: 0,
+      recentTasks: [],
       activeTasks: [],
     };
   }
@@ -302,6 +310,14 @@ export async function searchContent(options: {
     offset: options.offset ?? 0,
     limit: options.limit ?? 20,
   });
+}
+
+export function getPinnedVersion(projectId: string, versionId: string) {
+  return invoke<ContentVersionItem>("get_pinned_version", { projectId, versionId });
+}
+
+export function resolveGameDir(root: string, versionId: string, isolation?: string) {
+  return invoke<string>("resolve_game_dir", { root, versionId, isolation });
 }
 
 export async function getContentVersions(
@@ -872,6 +888,7 @@ export async function installBedrockModFile(
 export async function getJavaMods(
   versionId: string,
   root?: string,
+  isolation?: string,
 ): Promise<JavaModItem[]> {
   // TEMP-VERIFY
   if (!isDesktop)
@@ -916,7 +933,7 @@ export async function getJavaMods(
         iconDataUrl: null,
       },
     ];
-  return invoke<JavaModItem[]>("get_java_mods", { versionId, root });
+  return invoke<JavaModItem[]>("get_java_mods", { versionId, isolation, root });
 }
 
 export async function toggleJavaMod(
@@ -924,27 +941,30 @@ export async function toggleJavaMod(
   fileName: string,
   enabled: boolean,
   root?: string,
+  isolation?: string,
 ): Promise<void> {
   if (!isDesktop) return;
-  return invoke<void>("toggle_java_mod", { versionId, fileName, enabled, root });
+  return invoke<void>("toggle_java_mod", { versionId, isolation, fileName, enabled, root });
 }
 
 export async function deleteJavaMod(
   versionId: string,
   fileName: string,
   root?: string,
+  isolation?: string,
 ): Promise<void> {
   if (!isDesktop) return;
-  return invoke<void>("delete_java_mod", { versionId, fileName, root });
+  return invoke<void>("delete_java_mod", { versionId, isolation, fileName, root });
 }
 
 export async function installJavaModFile(
   versionId: string,
   filePath: string,
   root?: string,
+  isolation?: string,
 ): Promise<string> {
   if (!isDesktop) return "模拟安装成功";
-  return invoke<string>("install_java_mod_file", { versionId, filePath, root });
+  return invoke<string>("install_java_mod_file", { versionId, isolation, filePath, root });
 }
 
 /**

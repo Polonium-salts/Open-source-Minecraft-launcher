@@ -143,7 +143,7 @@ function createStorageArea(extensionId: string): Record<string, unknown> {
   };
 }
 
-class ExtensionRuntimeManager {
+export class ExtensionRuntimeManager {
   private ctx: Context | null = null;
   private extensionScopes = new Map<string, ForkScope>();
   private activeExtensions = new Map<string, ExtensionItem>();
@@ -165,7 +165,8 @@ class ExtensionRuntimeManager {
 
   /** Dispose all extension ForkScopes and detach from the Cordis Context. */
   detachContext(): void {
-    this.disposeAllScopes();
+    this.setEnabled(false);
+    this.notificationHandler = null;
     this.ctx = null;
   }
 
@@ -285,6 +286,7 @@ class ExtensionRuntimeManager {
         },
       });
       const instance = wasmModule.instance;
+      if (!this.enabled || this.activeExtensions.get(ext.id) !== ext) return null;
       this.wasmInstances.set(ext.id, instance);
       this.appendLog(ext.id, "info", "WebAssembly 协处理器已成功编译并挂载！");
       return instance;
@@ -401,17 +403,18 @@ class ExtensionRuntimeManager {
 
   // Execute background script with the `launcher` + scoped Cordis `ctx` API bridge
   async activateExtension(ext: ExtensionItem) {
-    if (!this.enabled || !ext.enabled || !ext.jsCode) {
+    if (!this.enabled || !ext.enabled) {
       return;
     }
 
     // Re-activating an extension disposes its previous Cordis ForkScope cleanly.
     this.deactivateExtension(ext.id);
     this.activeExtensions.set(ext.id, ext);
+    if (!ext.jsCode) return;
     this.appendLog(ext.id, "info", `正在启动扩展后台服务: ${ext.manifest.name} (v${ext.manifest.version})`);
 
     const wasmInstance = await this.getOrInitWasm(ext);
-    if (!this.enabled) return;
+    if (!this.enabled || this.activeExtensions.get(ext.id) !== ext) return;
     const runtimeEvent = createChromeEvent();
     this.runtimeEvents.set(ext.id, runtimeEvent);
     const chromeApi = this.createChromeApi(ext, runtimeEvent);
@@ -554,6 +557,7 @@ class ExtensionRuntimeManager {
         name: `extension:${ext.id}`,
         apply: (subCtx) => {
           subCtx.effect(() => () => {
+            if (this.activeExtensions.get(ext.id) !== ext) return;
             this.activeExtensions.delete(ext.id);
             this.runtimeEvents.delete(ext.id);
             this.wasmInstances.delete(ext.id);
@@ -812,5 +816,3 @@ class ExtensionRuntimeManager {
     return injected + ext.uiHtml;
   }
 }
-
-export const extensionRuntime = new ExtensionRuntimeManager();

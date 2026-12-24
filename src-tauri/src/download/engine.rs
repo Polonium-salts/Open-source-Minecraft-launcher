@@ -9,7 +9,7 @@
 //!    （在飞上限内任一分片完成就立刻补抓下一段、尾部自动细分、
 //!    分片内断点续抓、低速换连接），`resume: true` 时把分片布局与完成进度
 //!    记入断点续传旁车文件；
-//! 4. 小文件单流下载（停滞超时、低速换连接、≤2 MB 内存缓冲、流式 SHA-1）；
+//! 4. 小文件单流下载（停滞超时、低速换连接、≤64 KiB 内存缓冲、流式 SHA-1）；
 //! 5. `FileChecker` 尺寸/SHA-1 校验通过后原子改名提交；
 //! 6. 直连失败且属于连接层错误时，整条源链经系统代理客户端重放。
 //!
@@ -22,12 +22,8 @@
 //! 分担最慢的那一段。同时镜像源的失败分类不再把"慢"当成"坏"永久禁用，
 //! 避免后续文件全部被压到最后一个最慢的源上。
 //!
-//! # 为什么"校验时间很长"
-//!
-//! 旧实现用 `fs::read` 把整个文件读进内存再算 SHA-1，600 MB 的客户端
-//! 先占 600 MB 堆、再整盘读一遍。现在：单流路径使用流式 1 MiB 增量哈希
-//! （下载完即已算好），分段路径在分片落盘时就把字节摊平进旁车包并增量
-//! 哈希，校验与提交只剩一次 rename。
+//! 单流下载同步计算 SHA-1。分片直接写入同一个文件，按已刷新的连续前缀
+//! 流式校验，避免在网络完成之后才启动整文件扫描。
 
 use std::collections::VecDeque;
 use std::path::Path;
@@ -45,12 +41,12 @@ use super::DownloadRequest;
 use super::error::{
     DownloadError, classify_source_failure, proxy_retry_worthwhile, should_disable_source,
 };
-use super::limit::{consume, record_connect, thread_limit, try_acquire_thread};
+use super::limit::{acquire_thread, consume, record_connect, thread_limit};
 use super::resume::{
     ResumeMeta, discard_partial, read_resume_meta, resume_meta_path, write_resume_meta,
 };
 use super::segments::{
-    RangeOutcome, RangeProbe, RangeSignal, compute_segments, fetch_range_into, probe_range_support,
+    RangeOutcome, RangeProbe, compute_segments, fetch_range_into, probe_range_support,
     segment_backoff,
 };
 use super::source::{NetSource, is_bmclapi, per_file_threads, preferred_urls, sources_for};
@@ -62,8 +58,6 @@ use super::types::{
 };
 use super::verify::{FileChecker, part_path, verify_and_commit};
 use crate::net::{client, direct_client};
-
-type SignalTx = tokio::sync::mpsc::UnboundedSender<RangeSignal>;
 
 /// 一个待抓取的分片任务。
 #[derive(Debug, Clone, Copy)]
@@ -78,21 +72,6 @@ impl SegmentJob {
     fn len(self) -> u64 {
         self.end - self.start + 1
     }
-}
-
-/// 在飞 worker 数上限。
-///
-/// 至少 4（一个连接在尾部拖慢时其余连接才有事可做），至多 16（再多的
-/// 并发只会触发镜像的 429 限流）。同一条线路上已有别的下载在跑时分一半，
-/// 让多个文件并行推进，而不是一个文件占满所有连接。
-fn traffic_worker_cap(threads: usize) -> usize {
-    let active = super::limit::active_threads();
-    let configured = if active > 1 {
-        (threads / 2).max(2)
-    } else {
-        threads.max(4)
-    };
-    configured.clamp(2, 16)
 }
 
 /// 一次分片抓取的结局（`BoxFuture` 保留 `&mut` 借用，从而支持 `select!`，
@@ -211,6 +190,7 @@ pub async fn download(req: DownloadRequest<'_>) -> Result<u64, DownloadError> {
     if !proxy_retry_worthwhile(&direct_error) {
         return Err(direct_error);
     }
+    task.clear_error();
     let result = download_through_sources(
         client(),
         sources_for(chain),
@@ -335,7 +315,7 @@ async fn download_from_source(
     }
 
     let part = part_path(dest);
-    let threads = threads.clamp(1, 64);
+    let threads = threads.clamp(1, 64).min(thread_limit() as usize);
 
     // 大文件（或大小未知）先探测 HTTP Range，尝试分段并行下载。
     let mut segmented_plan: Option<(RangeProbe, Vec<(u64, u64)>)> = None;
@@ -346,7 +326,9 @@ async fn download_from_source(
     if should_try_segmented {
         match probe_range_support(client, url, expected_size).await {
             Ok(Some(probe)) => {
-                let segments = if probe.total >= MIN_MULTITHREAD_SIZE {
+                let segments = if probe.total >= MIN_MULTITHREAD_SIZE
+                    && expected_size.is_none_or(|size| size == probe.total)
+                {
                     compute_segments(probe.total, threads)
                 } else {
                     Vec::new()
@@ -381,6 +363,7 @@ async fn download_from_source(
             &part,
             probe.total,
             &segments,
+            threads,
             resume,
             expected_sha1,
             retry_counter,
@@ -422,9 +405,6 @@ async fn download_from_source(
 
 /// 分段下载入口：调度分片抓取，完成后交给 PCL2 `verify_and_commit` 校验并提交。
 ///
-/// 校验慢的根因是旧实现 `fs::read` 把整文件读进内存再算 SHA-1。现在
-/// `verify_and_commit` 内部走 1 MiB 流式哈希，内存恒定、与下载同一遍 I/O，
-/// 不再需要"旁车包 + 增量哈希"那条与乱序分片本质冲突的复杂路径。
 #[allow(clippy::too_many_arguments)]
 async fn segmented_download(
     client: &'static reqwest::Client,
@@ -433,37 +413,76 @@ async fn segmented_download(
     part: &Path,
     total: u64,
     segments: &[(u64, u64)],
+    workers: usize,
     resume: bool,
     expected_sha1: Option<&str>,
     retry_counter: Option<&AtomicU64>,
     task: Option<&DownloadTask>,
     progress: &mut Monotonic<'_>,
 ) -> Result<u64, DownloadError> {
-    let (signal_tx, mut signal_rx) = tokio::sync::mpsc::unbounded_channel::<RangeSignal>();
-    let downloaded = segmented_fetch(
-        client,
-        final_url,
-        part,
-        total,
-        segments,
-        resume,
-        retry_counter,
-        &mut signal_rx,
-        &signal_tx,
-        progress,
-    )
-    .await?;
-    drop(signal_tx);
+    let written = AtomicU64::new(0);
+    let (prefix, rx) = tokio::sync::watch::channel(0u64);
+    let transfer = async {
+        let fetch = segmented_fetch(
+            client,
+            final_url,
+            part,
+            total,
+            segments,
+            resume,
+            retry_counter,
+            workers,
+            &written,
+            &prefix,
+        );
+        tokio::pin!(fetch);
+        let mut tick = tokio::time::interval(std::time::Duration::from_millis(80));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tokio::select! {
+                result = &mut fetch => {
+                    let size = result?;
+                    progress.emit(size, total);
+                    if let Some(task) = task { task.set_state(NetState::Merging); }
+                    prefix.send_replace(total);
+                    break Ok::<_, DownloadError>(size);
+                }
+                _ = tick.tick() => {
+                    let done = written.load(Ordering::Relaxed).min(total);
+                    if done > progress.max_done { progress.emit(done, total); }
+                }
+            }
+        }
+    };
+    let verify = async {
+        if expected_sha1.is_none() {
+            return Ok(None);
+        }
+        super::verify::hash_ready_prefix(part, total, rx)
+            .await
+            .map(Some)
+    };
+    let (downloaded, digest) = tokio::try_join!(transfer, verify)?;
 
     if downloaded != total {
         return Err(DownloadError::Incomplete);
     }
 
-    // PCL2 `NetState::Merging`：分片齐了，进入校验与原子提交。
-    if let Some(task) = task {
-        task.set_state(NetState::Merging);
+    if let Err(error) = verify_and_commit(
+        part,
+        dest,
+        total,
+        Some(total),
+        expected_sha1,
+        digest.as_deref(),
+    )
+    .await
+    {
+        if matches!(error, DownloadError::Verify(_)) {
+            discard_partial(part).await;
+        }
+        return Err(error);
     }
-    verify_and_commit(part, dest, total, Some(total), expected_sha1, None).await?;
     let _ = fs::remove_file(resume_meta_path(part)).await;
     Ok(total)
 }
@@ -478,9 +497,9 @@ async fn segmented_fetch(
     initial: &[(u64, u64)],
     resume: bool,
     retry_counter: Option<&AtomicU64>,
-    signal_rx: &mut tokio::sync::mpsc::UnboundedReceiver<RangeSignal>,
-    signal_tx: &SignalTx,
-    progress: &mut Monotonic<'_>,
+    workers: usize,
+    written: &AtomicU64,
+    prefix: &tokio::sync::watch::Sender<u64>,
 ) -> Result<u64, DownloadError> {
     // 断点续传：布局与已完成分片必须整套沿用，否则下标对不上。
     let mut state = if resume {
@@ -526,11 +545,7 @@ async fn segmented_fetch(
         state.segments = initial.to_vec();
     }
 
-    if resume {
-        write_resume_meta(part, &state).await?;
-    }
-
-    let written = Arc::new(AtomicU64::new(state.done_bytes.min(total)));
+    written.store(state.done_bytes.min(total), Ordering::Relaxed);
     let mut in_flight: futures_util::stream::FuturesUnordered<SegmentFuture<'_>> =
         futures_util::stream::FuturesUnordered::new();
 
@@ -546,32 +561,50 @@ async fn segmented_fetch(
         })
         .collect();
 
-    let cap = traffic_worker_cap(initial.len());
-    let mut max_reported = state.done_bytes.min(total);
-    if max_reported > 0 {
-        progress.emit(max_reported, total);
+    let cap = workers.clamp(1, 64);
+    let mut checkpoint = Instant::now();
+    let mut saved_bytes = state.done_bytes;
+    let mut ready = std::collections::BTreeMap::new();
+    for &index in &state.completed {
+        if let Some(&(start, end)) = state.segments.get(index as usize) {
+            ready.insert(start, end + 1);
+        }
     }
-
+    let mut contiguous = 0;
     let mut failure: Option<DownloadError> = None;
     let mut stalled = false;
     let mut retries: u64 = 0;
 
     let started = Instant::now();
-    // 看门狗自己的速率基线：不能扣掉续传起点，否则"续传进度大 + 剩余很慢"
-    // 会被算成高吞吐而永远不回退。
-    let mut window_done: u64 = 0;
+    // 续传已经写入的部分不能计入第一个采样窗口的速率。
+    let mut window_done = state.done_bytes;
     let mut last_tick = started;
     let mut ticker = tokio::time::interval(SEGMENT_WATCHDOG_INTERVAL);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     ticker.tick().await;
 
     'schedule: loop {
+        while let Some(end) = ready.remove(&contiguous) {
+            contiguous = end;
+        }
+        if contiguous > *prefix.borrow() {
+            prefix.send_replace(contiguous);
+        }
+        if resume
+            && state.done_bytes != saved_bytes
+            && !is_done(&state)
+            && checkpoint.elapsed() >= std::time::Duration::from_millis(500)
+        {
+            write_resume_meta(part, &state).await?;
+            saved_bytes = state.done_bytes;
+            checkpoint = Instant::now();
+        }
         // 补满在飞 worker：队列有活、且没有待处理的失败。
         while failure.is_none() && in_flight.len() < cap {
             let Some(job) = pending.pop_front() else {
                 break;
             };
-            in_flight.push(spawn_segment(client, url, part, job, &written, signal_tx));
+            in_flight.push(spawn_segment(client, url, part, job, written, total));
         }
         if in_flight.is_empty() {
             break;
@@ -580,30 +613,13 @@ async fn segmented_fetch(
         let ramping = !pending.is_empty() && failure.is_none();
 
         tokio::select! {
-            biased;
-            message = signal_rx.recv() => {
-                if let Some(signal) = message {
-                    let clamped = signal.written.min(total);
-                    if clamped > max_reported {
-                        max_reported = clamped;
-                        progress.emit(max_reported, total);
-                    }
-                }
-            }
             finished = in_flight.next() => {
                 let Some((job, outcome)) = finished else { break 'schedule };
-                let current = written.load(Ordering::Relaxed).min(total);
-                if current > max_reported {
-                    max_reported = current;
-                    progress.emit(max_reported, total);
-                }
                 match outcome {
                     Ok(RangeOutcome::Complete(attempts)) => {
                         retries += u64::from(attempts);
                         register_complete(&mut state, job);
-                        if resume {
-                            write_resume_meta(part, &state).await?;
-                        }
+                        if prefix.receiver_count() > 0 { ready.insert(job.start, job.end + 1); }
                     }
                     Ok(RangeOutcome::Resplit(left, right)) => {
                         // 关键：只有 left 是已写入的，right 尚未写入。
@@ -628,9 +644,7 @@ async fn segmented_fetch(
                                 });
                             }
                         }
-                        if resume {
-                            write_resume_meta(part, &state).await?;
-                        }
+                        if prefix.receiver_count() > 0 { ready.insert(left.0, left.1 + 1); }
                     }
                     Err(error) => {
                         failure = Some(error);
@@ -646,7 +660,7 @@ async fn segmented_fetch(
                 last_tick = now;
                 // 爬坡期内（队列还有分片）只看"整体完全没动静"；
                 // 全部入队后的尾部阶段才判定是否放弃多线程。
-                if ramping || started.elapsed() < SEGMENT_SLOW_GRACE {
+                if ramping || super::limit::speed_limit().is_some() || started.elapsed() < SEGMENT_SLOW_GRACE {
                     continue;
                 }
                 if delta / elapsed < SEGMENT_MIN_RATE_BYTES {
@@ -685,7 +699,7 @@ async fn segmented_fetch(
                 end,
                 splits: 0,
             };
-            match fetch_range_into(client, url, part, start, end, &written, signal_tx, true).await {
+            match fetch_range_into(client, url, part, start, end, written, total, true).await {
                 Ok(RangeOutcome::Complete(_)) => {
                     register_complete(&mut state, job);
                     if resume {
@@ -714,7 +728,7 @@ async fn segmented_fetch(
                         };
                         state.segments.push((right.0, right.1));
                         match fetch_range_into(
-                            client, url, part, right.0, right.1, &written, signal_tx, false,
+                            client, url, part, right.0, right.1, written, total, false,
                         )
                         .await
                         {
@@ -738,7 +752,7 @@ async fn segmented_fetch(
         }
     }
 
-    if resume {
+    if resume && !is_done(&state) {
         write_resume_meta(part, &state).await?;
     }
 
@@ -747,9 +761,6 @@ async fn segmented_fetch(
         return Err(failure.unwrap_or(DownloadError::Incomplete));
     }
 
-    if max_reported < total {
-        progress.emit(total, total);
-    }
     Ok(total)
 }
 
@@ -794,7 +805,7 @@ fn spawn_segment<'a>(
     part: &'a Path,
     job: SegmentJob,
     written: &'a AtomicU64,
-    tx: &'a SignalTx,
+    total: u64,
 ) -> SegmentFuture<'a> {
     Box::pin(async move {
         let allow_resplit = job.splits < 3 && job.len() >= 2 * SEGMENT_RESPLIT_MIN;
@@ -805,7 +816,7 @@ fn spawn_segment<'a>(
             job.start,
             job.end,
             written,
-            tx,
+            total,
             allow_resplit,
         )
         .await;
@@ -884,7 +895,7 @@ async fn single_stream_with_retries(
     Err(last_error.unwrap_or(DownloadError::NoSource))
 }
 
-/// 单连接顺序下载。小于 2 MB 的文件全程走内存缓冲，避免落盘两次。
+/// 单连接顺序下载。最多缓存 64 KiB，小文件一次写盘。
 ///
 /// 与分段下载同样带低速换连接：连续 `SLOW_STREAM_WINDOW` 速率低于
 /// `SLOW_STREAM_RATE_BYTES` 就断开重连（新连接往往换到别的边缘节点），
@@ -899,7 +910,7 @@ async fn download_single_stream(
     progress: &mut Monotonic<'_>,
 ) -> Result<(u64, Option<String>), DownloadError> {
     // PCL2 `NetTaskThreadCount` + `ConnectAverage` bookkeeping.
-    let _thread = try_acquire_thread();
+    let _thread = acquire_thread().await;
     let started = Instant::now();
     let response = client
         .get(url)
@@ -913,6 +924,7 @@ async fn download_single_stream(
             source,
         })?;
 
+    record_connect(started.elapsed().as_millis() as u64);
     if !response.status().is_success() {
         return Err(DownloadError::Http {
             url: url.to_string(),
@@ -921,7 +933,7 @@ async fn download_single_stream(
     }
 
     let total = response.content_length().or(expected_size).unwrap_or(0);
-    const MAX_IN_MEMORY_BYTES: u64 = 2 * 1024 * 1024;
+    const MAX_IN_MEMORY_BYTES: u64 = 64 * 1024;
     let buffer_in_ram = total > 0 && total <= MAX_IN_MEMORY_BYTES;
 
     let mut file = if buffer_in_ram {
@@ -946,6 +958,7 @@ async fn download_single_stream(
     let mut downloaded: u64 = 0;
     let mut stream = response.bytes_stream();
     let mut window_start = Instant::now();
+    let mut last_event = window_start;
     let mut window_bytes: u64 = 0;
     // Java 版由数千个小文件组成，绝大多数走这条单连接流程：此前这里没有
     // 任何停滞检测，一个卡住的文件会占住 worker 直到 600 秒全局超时。
@@ -1004,14 +1017,20 @@ async fn download_single_stream(
         }
         downloaded += delta;
         window_bytes += delta;
-        progress.emit(downloaded, total);
+        if downloaded == total || progress.max_done == 0 || last_event.elapsed().as_millis() >= 80 {
+            progress.emit(downloaded, total);
+            last_event = Instant::now();
+        }
 
         // 低速换连接：只在前 1/4 或前 2 MB 内判定（此时重下的代价最小）。
         if window_start.elapsed() >= SLOW_STREAM_WINDOW {
             let rate = window_bytes as f64 / window_start.elapsed().as_secs_f64().max(0.001);
             let cheap_to_restart =
                 total == 0 || downloaded * 4 < total || downloaded < 2 * 1024 * 1024;
-            if rate < SLOW_STREAM_RATE_BYTES && cheap_to_restart {
+            if super::limit::speed_limit().is_none()
+                && rate < SLOW_STREAM_RATE_BYTES
+                && cheap_to_restart
+            {
                 return Err(DownloadError::SlowLine {
                     url: url.to_string(),
                     rate: rate as u64,
@@ -1037,7 +1056,57 @@ async fn download_single_stream(
                 source,
             })?;
     }
+    if downloaded > progress.max_done || total == 0 {
+        progress.emit(downloaded, downloaded);
+    }
     let sha1_hex = hasher.map(|h| format!("{:x}", h.finalize()));
-    record_connect(started.elapsed().as_millis() as u64);
     Ok((downloaded, sha1_hex))
+}
+
+/// Authenticated transports share the connection budget, tracking and atomic commit.
+pub async fn download_stream<R: tokio::io::AsyncRead + Unpin>(
+    mut reader: R,
+    dest: &Path,
+    size: u64,
+) -> Result<(), String> {
+    use tokio::io::AsyncReadExt;
+    let checker = FileChecker::from_download(Some(size), None);
+    let task = task::register(NetFile::new(dest, Vec::new(), checker));
+    let _guard = TaskGuard { id: task.id };
+    let _slot = acquire_thread().await;
+    task.set_state(NetState::Downloading);
+    let part = part_path(dest);
+    let transfer = async {
+        let mut file = fs::File::create(&part).await.map_err(|e| e.to_string())?;
+        let mut buf = vec![0; 64 * 1024];
+        let mut done = 0;
+        while done < size {
+            let len = (size - done).min(buf.len() as u64) as usize;
+            let n = tokio::time::timeout(SEGMENT_IDLE_TIMEOUT, reader.read(&mut buf[..len]))
+                .await
+                .map_err(|_| "读取超时".to_string())?
+                .map_err(|e| e.to_string())?;
+            if n == 0 {
+                return Err("文件传输中断".to_string());
+            }
+            consume(n as u64).await;
+            file.write_all(&buf[..n]).await.map_err(|e| e.to_string())?;
+            done += n as u64;
+            task.record_progress(done, Some(size as i64));
+        }
+        file.flush().await.map_err(|e| e.to_string())?;
+        drop(file);
+        task.set_state(NetState::Merging);
+        verify_and_commit(&part, dest, done, Some(size), None, None)
+            .await
+            .map_err(|e| e.to_string())
+    }
+    .await;
+    if let Err(error) = &transfer {
+        task.record_error_report(error.clone());
+        let _ = fs::remove_file(&part).await;
+    } else {
+        task.set_state(NetState::Finished);
+    }
+    transfer
 }

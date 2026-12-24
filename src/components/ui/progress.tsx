@@ -22,16 +22,15 @@ function Progress({
       aria-valuenow={typeof value === "number" ? Math.round(numericValue) : undefined}
       data-slot="progress"
       className={cn(
-        "progress progress-primary relative block h-2 w-full overflow-hidden",
+        "relative flex h-1 w-full items-center overflow-hidden rounded-full",
         className,
       )}
       {...props}
     >
-      <div
-        data-slot="progress-indicator"
-        className="h-full w-full flex-1 bg-primary transition-transform duration-200"
-        style={{ transform: `translateX(-${100 - percent}%)` }}
-      />
+      {React.createElement("md-progress", {
+        value: Math.round(percent), "aria-hidden": true, className: "block w-full",
+        indeterminate: value === null ? "" : undefined,
+      })}
     </div>
   );
 }

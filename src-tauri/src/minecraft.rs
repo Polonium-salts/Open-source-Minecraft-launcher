@@ -482,7 +482,7 @@ fn libraries_dir(root: &Path) -> PathBuf {
     crate::storage::paths::shared_libraries_dir(root)
 }
 
-fn safe_version_id(id: &str) -> Result<(), String> {
+pub(crate) fn safe_version_id(id: &str) -> Result<(), String> {
     let trimmed = id.trim();
     if trimmed.is_empty()
         || trimmed.contains('/')
@@ -2929,12 +2929,15 @@ pub async fn install_version_with_options(
         .filter(|s| !s.is_empty())
         .map(String::from);
 
+    // The merged loader JSON does not exist yet. An add-on install is already modded.
+    let addon_dir = resolve_java_game_dir(root, &instance_id,
+        Some(if selection.version_isolation.as_deref() == Some("none") { "none" } else { "all" }));
     let mut extra_mod_jobs = Vec::new();
     if has_addons {
         tracker.emit_now("prepare", 2, prepare_steps, "获取模组加载器与附加工具配置");
         let extra_mods = crate::loaders::prepare_addons(
             root,
-            &instance_dir,
+            &addon_dir,
             clean_version_id,
             &mut version,
             &selection,
@@ -3096,7 +3099,6 @@ pub async fn install_version_with_options(
 
     let addons_task = {
         let tracker = tracker.clone();
-        let instance_dir = instance_dir.clone();
         async move {
             if has_addons {
                 if extra_mod_jobs.is_empty() {
@@ -3104,7 +3106,7 @@ pub async fn install_version_with_options(
                     tracker.set_stage_status("addons", "done");
                     tracker.emit_now("addons", 1, 1, "模组加载器配置已完成");
                 } else {
-                    let mods_dir = instance_dir.join("mods");
+                    let mods_dir = addon_dir.join("mods");
                     let _ = tokio::fs::create_dir_all(&mods_dir).await;
                     download_jobs_with_tracker(
                         extra_mod_jobs,
@@ -4600,6 +4602,10 @@ fn build_launch_spec(
 
     let version_isolation = request.version_isolation.as_deref().unwrap_or("all");
     let target_game_dir = resolve_java_game_dir(root, &version.id, Some(version_isolation));
+    // A layered install can have all version files before its first game directory exists.
+    std::fs::create_dir_all(&target_game_dir).map_err(|error| {
+        format!("无法创建游戏工作目录 {}：{error}", target_game_dir.display())
+    })?;
 
     let window_size_mode = request.window_size.as_deref().unwrap_or("default");
     let mut features = HashMap::new();
@@ -5542,38 +5548,11 @@ pub struct JavaModItem {
     pub icon_data_url: Option<String>,
 }
 
-/// Mods always live with the instance they were installed for; there is no
-/// shared `<root>/mods` folder, because the game only reads the mods folder of
-/// the game directory it is launched with.
-pub fn resolve_java_mods_dir(root: &Path, version_id: &str) -> PathBuf {
-    resolve_java_game_dir(root, version_id, None).join("mods")
-}
-
-/// Drop the launcher's old shared `mods` folder once it is empty.
-///
-/// Downloads used to fall back to `<root>/mods` when no instance matched a
-/// file. Every mod now goes to `versions/<id>/mods`, so the shared folder is
-/// dead weight; jars still sitting in it belong to the player and are left
-/// alone.
-fn prune_legacy_global_mods(root: &Path) {
-    let legacy = root.join("mods");
-    if !legacy.is_dir() {
-        return;
-    }
-    let empty = std::fs::read_dir(&legacy)
-        .map(|mut entries| entries.next().is_none())
-        .unwrap_or(false);
-    if empty {
-        let _ = std::fs::remove_dir(&legacy);
-    }
-}
-
-pub fn get_java_mods(root: &Path, version_id: &str) -> Result<Vec<JavaModItem>, String> {
+pub fn get_java_mods(root: &Path, version_id: &str, isolation: Option<&str>) -> Result<Vec<JavaModItem>, String> {
     let mut mods = Vec::new();
     let mut seen_files = HashSet::new();
 
-    prune_legacy_global_mods(root);
-    let dirs = [resolve_java_mods_dir(root, version_id)];
+    let dirs = [resolve_java_game_dir(root, version_id, isolation).join("mods")];
 
     for dir in &dirs {
         if !dir.is_dir() {
@@ -6099,8 +6078,9 @@ pub fn toggle_java_mod(
     version_id: &str,
     file_name: &str,
     enable: bool,
+    isolation: Option<&str>,
 ) -> Result<(), String> {
-    let dirs = [resolve_java_mods_dir(root, version_id)];
+    let dirs = [resolve_java_game_dir(root, version_id, isolation).join("mods")];
 
     for dir in &dirs {
         let target = dir.join(file_name);
@@ -6133,8 +6113,8 @@ pub fn toggle_java_mod(
     Err(format!("未找到指定模组文件: {file_name}"))
 }
 
-pub fn delete_java_mod(root: &Path, version_id: &str, file_name: &str) -> Result<(), String> {
-    let dirs = [resolve_java_mods_dir(root, version_id)];
+pub fn delete_java_mod(root: &Path, version_id: &str, file_name: &str, isolation: Option<&str>) -> Result<(), String> {
+    let dirs = [resolve_java_game_dir(root, version_id, isolation).join("mods")];
 
     for dir in &dirs {
         let target = dir.join(file_name);
@@ -6151,6 +6131,7 @@ pub fn install_java_mod_file(
     root: &Path,
     version_id: &str,
     src_path: &Path,
+    isolation: Option<&str>,
 ) -> Result<String, String> {
     if !src_path.is_file() {
         return Err("源模组文件不存在".to_string());
@@ -6161,7 +6142,7 @@ pub fn install_java_mod_file(
         .to_string_lossy()
         .to_string();
 
-    let target_dir = resolve_java_mods_dir(root, version_id);
+    let target_dir = resolve_java_game_dir(root, version_id, isolation).join("mods");
     std::fs::create_dir_all(&target_dir).map_err(|e| format!("创建模组目录失败: {e}"))?;
 
     let dest = target_dir.join(&file_name);
@@ -7498,6 +7479,22 @@ mod tests {
     }
 
     #[test]
+    fn shared_mod_management_follows_game_directory() {
+        let root = crate::storage::test_tmp_dir("mod-isolation");
+        std::fs::create_dir_all(root.join("instances")).unwrap();
+        let source = root.join("demo.jar");
+        std::fs::write(&source, b"test").unwrap();
+        install_java_mod_file(&root, "forge", &source, Some("none")).unwrap();
+        assert!(root.join("mods/demo.jar").is_file());
+        assert!(get_java_mods(&root, "forge", Some("all")).unwrap().is_empty());
+        toggle_java_mod(&root, "forge", "demo.jar", false, Some("none")).unwrap();
+        assert!(root.join("mods/demo.jar.disabled").is_file());
+        delete_java_mod(&root, "forge", "demo.jar.disabled", Some("none")).unwrap();
+        assert!(!root.join("mods/demo.jar.disabled").exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn test_java_mod_management() {
         let temp_dir = std::env::temp_dir().join(format!(
             "oml_test_jmods_{}",
@@ -7512,28 +7509,28 @@ mod tests {
         std::fs::write(&mod_file, b"dummy jar").unwrap();
 
         // Check get_java_mods
-        let list = get_java_mods(&temp_dir, "1.20.1-Fabric").unwrap();
+        let list = get_java_mods(&temp_dir, "1.20.1-Fabric", None).unwrap();
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].file_name, "test_mod.jar");
         assert!(list[0].enabled);
 
         // Toggle disabled
-        toggle_java_mod(&temp_dir, "1.20.1-Fabric", "test_mod.jar", false).unwrap();
-        let list2 = get_java_mods(&temp_dir, "1.20.1-Fabric").unwrap();
+        toggle_java_mod(&temp_dir, "1.20.1-Fabric", "test_mod.jar", false, None).unwrap();
+        let list2 = get_java_mods(&temp_dir, "1.20.1-Fabric", None).unwrap();
         assert_eq!(list2.len(), 1);
         assert_eq!(list2[0].file_name, "test_mod.jar.disabled");
         assert!(!list2[0].enabled);
 
         // Toggle enabled
-        toggle_java_mod(&temp_dir, "1.20.1-Fabric", "test_mod.jar.disabled", true).unwrap();
-        let list3 = get_java_mods(&temp_dir, "1.20.1-Fabric").unwrap();
+        toggle_java_mod(&temp_dir, "1.20.1-Fabric", "test_mod.jar.disabled", true, None).unwrap();
+        let list3 = get_java_mods(&temp_dir, "1.20.1-Fabric", None).unwrap();
         assert_eq!(list3.len(), 1);
         assert_eq!(list3[0].file_name, "test_mod.jar");
         assert!(list3[0].enabled);
 
         // Delete mod
-        delete_java_mod(&temp_dir, "1.20.1-Fabric", "test_mod.jar").unwrap();
-        let list4 = get_java_mods(&temp_dir, "1.20.1-Fabric").unwrap();
+        delete_java_mod(&temp_dir, "1.20.1-Fabric", "test_mod.jar", None).unwrap();
+        let list4 = get_java_mods(&temp_dir, "1.20.1-Fabric", None).unwrap();
         assert_eq!(list4.len(), 0);
 
         let _ = std::fs::remove_dir_all(&temp_dir);
@@ -7614,7 +7611,7 @@ description="A minimap."
             writer.finish().unwrap();
         }
 
-        let list = get_java_mods(&temp_dir, "1.21.1-forge").unwrap();
+        let list = get_java_mods(&temp_dir, "1.21.1-forge", None).unwrap();
         assert_eq!(list.len(), 1);
         let item = &list[0];
         assert_eq!(item.name, "Xaero's Minimap");

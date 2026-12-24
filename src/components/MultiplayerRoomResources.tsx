@@ -1,3 +1,4 @@
+import { useCordisEvent } from "../core/react";
 import { useEffect, useState, type ReactNode } from "react";
 import {
   Boxes,
@@ -14,7 +15,7 @@ import {
 import { cn } from "cn";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { cloneRoomResources, subscribe } from "../lib/backend";
+import { cloneRoomResources } from "../lib/backend";
 import type {
   InstalledVersion,
   RoomCloneProgress,
@@ -197,15 +198,7 @@ export function RoomResourcesPanel({
   const [cloneResult, setCloneResult] = useState<RoomCloneResult | null>(null);
   const [cloneProgress, setCloneProgress] = useState<RoomCloneProgress | null>(null);
 
-  useEffect(() => {
-    let dispose: (() => void) | undefined;
-    void subscribe("multiplayer:clone", (progress) => setCloneProgress(progress)).then(
-      (unsubscribe) => {
-        dispose = unsubscribe;
-      },
-    );
-    return () => dispose?.();
-  }, []);
+  useCordisEvent("backend/multiplayer-clone", setCloneProgress);
 
   useEffect(() => {
     setCloneResult(null);

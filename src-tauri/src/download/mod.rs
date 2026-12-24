@@ -36,7 +36,7 @@ pub mod verify;
 // ---------------------------------------------------------------------------
 
 /// 统一下载入口（rayburst 式单一引擎 API）。
-pub use engine::download;
+pub use engine::{download, download_stream};
 pub use error::{classify_source_failure, classify_source_failure_str, proxy_retry_worthwhile, should_disable_source, DownloadError, SourceFailure};
 pub use limit::{
     active_threads, consume, record_connect, set_speed_limit, set_thread_limit, speed_limit,

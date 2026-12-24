@@ -2,6 +2,7 @@ import {
   createContext,
   useContext,
   useEffect,
+  useMemo,
   useRef,
   useSyncExternalStore,
   type ReactNode,
@@ -36,7 +37,7 @@ export function useCordis(): Context {
 
 export function useService<K extends string & keyof Context>(name: K): Context[K] {
   const ctx = useCordis();
-  return ctx[name];
+  return useMemo(() => ctx[name], [ctx, name]);
 }
 
 export function useCordisEvent<K extends keyof GetEvents<Context>>(
@@ -62,10 +63,20 @@ export function useLauncherSettings(): readonly [
   (updater: SettingsUpdater) => void,
 ] {
   const settingsService = useService("settings");
+  const { subscribe, update } = useMemo(() => ({
+    subscribe: settingsService.subscribe, update: settingsService.update,
+  }), [settingsService]);
   const snapshot = useSyncExternalStore(
-    settingsService.subscribe,
+    subscribe,
     () => settingsService.current,
     () => settingsService.current,
   );
-  return [snapshot, settingsService.update] as const;
+  return [snapshot, update] as const;
+}
+
+export function useSnapshot<T>(source: {
+  subscribe: (listener: () => void) => () => void;
+  read: () => T;
+}): T {
+  return useSyncExternalStore(source.subscribe, source.read, source.read);
 }

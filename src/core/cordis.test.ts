@@ -128,6 +128,16 @@ test("launcher kernel registers core services as Cordis plugins", async () => {
     "theme",
     "notify",
     "backend",
+    "accounts",
+    "game",
+    "downloads",
+    "multiplayer",
+    "installQueue",
+    "installer",
+    "storage",
+    "downloadHistory",
+    "versions",
+    "library",
     "extensions",
   ] as const) {
     assert.ok(ctx[name], `${name} service should be registered`);
@@ -145,17 +155,409 @@ test("settings service updates state and emits settings/change event", async () 
   const ctx = createLauncherKernel();
   await ctx.start();
 
-  const received: boolean[] = [];
+  const received: string[] = [];
   ctx.on("settings/change", (next) => {
-    received.push(next.enableExtensions);
+    received.push(next.playerName);
   });
 
   const initial = ctx.settings.current.enableExtensions;
-  ctx.settings.update({ enableExtensions: !initial });
+  assert.equal(initial, true, "extension system must stay always-on");
+  ctx.settings.update({ playerName: "cordis-probe" });
 
-  assert.equal(ctx.settings.current.enableExtensions, !initial);
-  assert.deepEqual(received, [!initial]);
+  assert.equal(ctx.settings.current.playerName, "cordis-probe");
+  assert.deepEqual(received, ["cordis-probe"]);
 
-  ctx.settings.update({ enableExtensions: initial });
+  ctx.settings.update({ playerName: "" });
   await ctx.stop();
+});
+
+test("kernel owns all backend subscriptions and releases them on shutdown", async () => {
+  const { createLauncherKernel } = await import("./index.ts");
+  const subscriptions = new Set<string>();
+  const ctx = createLauncherKernel({
+    async subscribe(event) {
+      assert.ok(!subscriptions.has(event));
+      subscriptions.add(event);
+      return () => { subscriptions.delete(event); };
+    },
+  });
+  await ctx.start();
+  assert.equal(subscriptions.size, 10);
+  assert.ok(subscriptions.has("multiplayer:clone"));
+  assert.ok(subscriptions.has("update:progress"));
+  await ctx.stop();
+  assert.equal(subscriptions.size, 0);
+});
+
+test("game service repairs, verifies, launches and resets on exit without React", async () => {
+  const { createLauncherKernel } = await import("./index.ts");
+  const calls: string[] = [];
+  const ctx = createLauncherKernel({
+    async checkVersionFiles(_, versionId) {
+      const missing = calls.length ? [] : ["missing.jar"];
+      calls.push("check");
+      return { versionId, checked: 1, missingCount: missing.length, missing };
+    },
+    async installVersion(_, versionId) {
+      calls.push("repair");
+      return { versionId, versionType: "release", libraries: 1, assets: 0, javaMajor: 21 };
+    },
+    async launchGame() { calls.push("launch"); return 123; },
+  });
+  await ctx.start();
+  const request = { root: "fixture", versionId: "1.21", playerName: "Alex", memoryMb: 1024 };
+  const result = ctx.game.launch(request);
+  assert.equal(await ctx.game.launch(request), false);
+  assert.equal(await result, true);
+  assert.deepEqual(calls, ["check", "repair", "check", "launch"]);
+  let launches = 0;
+  let exits = 0;
+  ctx.on("game/launch", () => { launches++; });
+  ctx.on("game/exit", () => { exits++; });
+  ctx.emit("backend/game-status", { state: "running", pid: 123, windowVisible: false });
+  ctx.emit("backend/game-status", { state: "running", pid: 123, windowVisible: true });
+  assert.equal(launches, 1);
+  assert.equal(ctx.game.state.read().status, "running");
+  ctx.emit("backend/game-exit", { code: 0 });
+  assert.equal(ctx.game.state.read().status, "idle");
+  assert.equal(exits, 1);
+  await ctx.stop();
+});
+
+test("download state survives view changes and settings writes stop with the kernel", async () => {
+  const { createLauncherKernel } = await import("./index.ts");
+  const limits: number[] = [];
+  const ctx = createLauncherKernel({
+    async setDownloadSpeedLimit(value) { limits.push(value ?? 0); },
+  });
+  await ctx.start();
+  const payload = {
+    id: "demo", title: "demo", filename: "demo.jar", projectType: "mod",
+    doneBytes: 1, totalBytes: 2, detail: "", speedBps: 1, threads: 1,
+  };
+  ctx.emit("backend/content-progress", { ...payload, stage: "downloading" });
+  assert.equal(ctx.downloads.background.read()[0]?.status, "running");
+  ctx.emit("backend/content-progress", { ...payload, stage: "done" });
+  assert.equal(ctx.downloads.background.read()[0]?.status, "done");
+  ctx.downloads.clearFinished();
+  assert.deepEqual(ctx.downloads.background.read(), []);
+  ctx.settings.update({ downloadSpeedLimit: 111 });
+  ctx.settings.update({ downloadSpeedLimit: 222 });
+  await new Promise(resolve => setTimeout(resolve, 120));
+  assert.equal(limits.length, 2);
+  assert.equal(limits[limits.length - 1], 222);
+  ctx.settings.update({ downloadSpeedLimit: 333 });
+  await ctx.stop();
+  await new Promise(resolve => setTimeout(resolve, 120));
+  assert.equal(limits.length, 2);
+});
+
+test("an account refresh resolving after sign-out cannot sign the player back in", async () => {
+  const { createLauncherKernel } = await import("./index.ts");
+  let resolve!: (account: import("../lib/types.ts").MsAccount) => void;
+  const ctx = createLauncherKernel({
+    getMsAccount: () => new Promise(done => { resolve = done; }),
+  });
+  await ctx.start();
+  const refresh = ctx.accounts.refresh("microsoft");
+  ctx.accounts.signOut("microsoft");
+  resolve({ signedIn: true } as import("../lib/types.ts").MsAccount);
+  await refresh;
+  assert.equal(ctx.accounts.state.read().msAccount, null);
+  assert.equal(ctx.accounts.bedrockSignedIn, false);
+  await ctx.stop();
+});
+
+test("switching libraries ignores results from the old directory", async () => {
+  const { createLauncherKernel } = await import("./index.ts");
+  let finish!: (items: import("../lib/types.ts").InstalledVersion[]) => void;
+  const ctx = createLauncherKernel({
+    getInstalledVersions: root => root === "old" ? new Promise(done => { finish = done; }) : Promise.resolve([]),
+    async getVersionManifest() { throw new Error("offline"); },
+    async detectJava() { return []; },
+  });
+  await ctx.start();
+  ctx.settings.update({ gameRoot: "old" });
+  ctx.settings.update({ gameRoot: "new" });
+  finish([{ id: "stale" } as import("../lib/types.ts").InstalledVersion]);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.deepEqual(ctx.library.state.read().installed, []);
+  assert.equal(ctx.library.state.read().manifestError, "Error: offline");
+  await ctx.stop();
+});
+
+test("install queue serializes editions, deduplicates targets and waits for a runner", async () => {
+  const { createLauncherKernel } = await import("./index.ts");
+  const ctx = createLauncherKernel();
+  await ctx.start();
+  const queue = ctx.installQueue;
+  const order: string[] = [];
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const detach = queue.attach(async task => {
+    order.push(task.versionId);
+    await gate;
+  });
+  const task = { versionId: "1.21", edition: "java" } as const;
+  const first = queue.enqueue(task);
+  assert.equal(queue.enqueue({ ...task }), false);
+  const removed = queue.enqueue({ ...task, versionId: "skip" });
+  const second = queue.enqueue({
+    edition: "bedrock", versionId: "bedrock",
+    bedrockVersionItem: { id: "win", name: "win", version: "1", releaseType: "release",
+      downloadUrl: "demo", size: 1, date: "" },
+  });
+  queue.remove(0);
+  await removed;
+  assert.deepEqual(order, ["1.21"]);
+  detach();
+  release();
+  await first;
+  assert.equal(queue.pending.read().length, 1);
+  queue.attach(async task => { order.push(task.versionId); });
+  await second;
+  assert.deepEqual(order, ["1.21", "bedrock"]);
+  assert.equal(queue.active.read(), null);
+  await ctx.stop();
+});
+
+test("multiplayer shares installs and ignores stale reads across events and directory changes", async () => {
+  const { createLauncherKernel } = await import("./index.ts");
+  const status = await (await import("../lib/backend.ts")).getMultiplayerStatus();
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  let calls = 0;
+  const ctx = createLauncherKernel({
+    getMultiplayerStatus: async () => { await gate; return { ...status, running: false }; },
+    installEasytier: async () => { calls++; await gate; return { ...status, installed: true }; },
+  });
+  await ctx.start();
+  const mp = ctx.multiplayer;
+  const query = mp.refresh("old");
+  ctx.emit("backend/multiplayer-status", { ...status, running: true });
+  for (let i = 0; i < 245; i++) ctx.emit("backend/multiplayer-log", { stream: "out", line: String(i) });
+  assert.equal(mp.logs.read().length, 240);
+  assert.equal(mp.logs.read()[0], "[out] 5");
+  const a = mp.install("old");
+  const b = mp.install("old");
+  assert.equal(calls, 1);
+  ctx.settings.update({ gameRoot: "changed" });
+  release();
+  await Promise.all([query, a, b]);
+  assert.equal(mp.status.read(), null);
+  assert.deepEqual(mp.logs.read(), []);
+  await mp.refresh("changed");
+  assert.equal(mp.status.read()?.running, false);
+  await ctx.stop();
+  ctx.emit("backend/multiplayer-log", { stream: "out", line: "late" });
+  assert.deepEqual(mp.logs.read(), []);
+});
+
+test("queue restores legacy Java entries, skips invalid records and persists removals", async () => {
+  const { InstallQueueService } = await import("./services/installQueue.ts");
+  const original = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  let stored: string | null = JSON.stringify([{ versionId: "legacy" }, null,
+    { versionId: "bad", selection: { instanceName: 1 } }]);
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
+    getItem: () => stored,
+    setItem: (_key: string, value: string) => { stored = value; },
+    removeItem: () => { stored = null; },
+  } });
+  const ctx = new Context();
+  try {
+    ctx.plugin(InstallQueueService);
+    await ctx.start();
+    const queue = ctx.installQueue;
+    assert.deepEqual(queue.pending.read(), [{ versionId: "legacy", edition: "java" }]);
+    queue.enqueue({ versionId: "new", edition: "java" });
+    queue.remove(0);
+    assert.deepEqual(JSON.parse(stored!), [{ versionId: "new", edition: "java" }]);
+    queue.remove(0);
+    assert.equal(stored, null);
+  } finally {
+    await ctx.stop();
+    if (original) Object.defineProperty(globalThis, "localStorage", original);
+    else Reflect.deleteProperty(globalThis, "localStorage");
+  }
+});
+
+test("extension manager loads once, reloads on request and releases background hooks", async () => {
+  const { createLauncherKernel } = await import("./index.ts");
+  const item = {
+    id: "demo", enabled: true, folderPath: "demo", hasUi: false, hasRust: false, hasJavascript: true,
+    manifest: { id: "demo", name: "Demo", version: "1" },
+    jsCode: 'console.log("boot"); ctx.on("game/exit", () => console.log("exit")); ctx.effect(() => () => console.log("disposed"));',
+  };
+  let removed = false;
+  const ctx = createLauncherKernel({
+    listExtensions: async () => removed ? [] : [{ ...item }],
+    toggleExtension: async (_, enabled) => { item.enabled = enabled; },
+    uninstallExtension: async () => { removed = true; },
+  });
+  await ctx.start();
+  const service = ctx.extensions;
+  const count = (message: string) => service.logs.read().filter(log => log.message === message).length;
+  try {
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.equal(count("boot"), 1);
+    await service.refresh();
+    assert.equal(count("boot"), 1);
+    await service.refresh(item.id);
+    assert.equal(count("disposed"), 1);
+    assert.equal(count("boot"), 2);
+    await service.toggle(service.items.read()[0]);
+    assert.equal(count("disposed"), 2);
+    assert.equal(service.items.read()[0].enabled, false);
+    await service.toggle(service.items.read()[0]);
+    assert.equal(count("boot"), 3);
+    await service.uninstall(service.items.read()[0]);
+    assert.equal(count("disposed"), 3);
+    assert.deepEqual(service.items.read(), []);
+  } finally { await ctx.stop(); }
+});
+
+test("a late extension scan cannot replace a new directory", async () => {
+  const { createLauncherKernel } = await import("./index.ts");
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const ctx = createLauncherKernel({
+    listExtensions: async root => {
+      if (root === "old") await gate;
+      const id = root || "default";
+      return [{ id, enabled: true, folderPath: id, hasUi: false, hasRust: false, hasJavascript: true,
+        manifest: { id, name: id, version: "1" }, jsCode: 'console.log(ctx.name)' }];
+    },
+  });
+  await ctx.start();
+  try {
+    ctx.settings.update({ gameRoot: "old" });
+    await Promise.resolve();
+    ctx.settings.update({ gameRoot: "new" });
+    release();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.equal(ctx.extensions.items.read()[0].id, "new");
+    assert.equal(ctx.extensions.logs.read().some(log => log.extensionId === "old"), false);
+  } finally { await ctx.stop(); }
+});
+
+test("a minimal Cordis host can run version management without React, game or extensions", async () => {
+  const { createLauncherKernel, SettingsService, DownloadService, VersionService } = await import("./index.ts");
+  const calls: string[] = [];
+  const ctx = createLauncherKernel({
+    deleteVersion: async (root, id) => { calls.push(root + "/" + id); },
+    deleteBedrockVersion: async (id, root) => { calls.push(root + "/" + id); },
+  }, [SettingsService, DownloadService, VersionService]);
+  await ctx.start();
+  try {
+    assert.equal(ctx.get("game"), undefined);
+    assert.equal(ctx.get("extensions"), undefined);
+    await ctx.versions.remove("root", "1.21", "java");
+    await ctx.versions.remove("root", "uwp", "bedrock");
+    assert.deepEqual(calls, ["root/1.21", "root/uwp"]);
+  } finally { await ctx.stop(); }
+});
+
+test("installer executes both editions and saves history without mounting App", async () => {
+  const { createLauncherKernel } = await import("./index.ts");
+  const calls: string[] = [];
+  const ctx = createLauncherKernel({
+    installVersion: async (root, id, _, selection) => {
+      calls.push(root + "/" + id);
+      return { versionId: selection?.instanceName || id, libraries: 2, assets: 3, versionType: "release", javaMajor: 21 };
+    },
+    installBedrockVersion: async id => { calls.push(id); return "ok"; },
+  });
+  await ctx.start();
+  try {
+    ctx.settings.update({ gameRoot: "sandbox" });
+    const java = ctx.installQueue.enqueue({ edition: "java", versionId: "1.21", selection: { instanceName: "modded" } });
+    const bedrock = ctx.installQueue.enqueue({ edition: "bedrock", versionId: "bedrock",
+      bedrockVersionItem: { id: "win", version: "1", name: "win", releaseType: "release", size: 123, date: "", downloadUrl: "demo" } });
+    await Promise.all([java, bedrock]);
+    assert.deepEqual(calls, ["sandbox/1.21", "win"]);
+    const [second, first] = ctx.downloadHistory.records.read();
+    assert.equal(first.versionId, "modded");
+    assert.equal(first.baseVersionId, "1.21");
+    assert.equal(first.totalFiles, 6);
+    assert.equal(second.edition, "bedrock");
+    assert.equal(second.totalBytes, 123);
+    assert.equal(ctx.installer.progress.read(), null);
+  } finally { await ctx.stop(); }
+});
+
+test("pausing retains instance metadata and blocks the next install until cleanup", async () => {
+  const { createLauncherKernel } = await import("./index.ts");
+  let abort!: () => void;
+  let release!: () => void;
+  const cleanup = new Promise<void>(resolve => { release = resolve; });
+  const calls: string[] = [];
+  const ctx = createLauncherKernel({
+    installVersion: async (_, id) => {
+      calls.push(id);
+      if (id === "first") await new Promise<void>((_, reject) => { abort = () => reject(Error("paused")); });
+      return { versionId: id, versionType: "release", javaMajor: 21, libraries: 1, assets: 1 };
+    },
+    cancelInstall: async () => { abort(); await cleanup; return true; },
+  });
+  await ctx.start();
+  try {
+    ctx.settings.update({ gameRoot: "sandbox" });
+    const first = ctx.installQueue.enqueue({ edition: "java", versionId: "first", selection: { instanceName: "custom" } });
+    const second = ctx.installQueue.enqueue({ edition: "java", versionId: "next" });
+    const pause = ctx.installer.interrupt();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.deepEqual(calls, ["first"]);
+    release();
+    await Promise.all([first, second, pause]);
+    assert.deepEqual(calls, ["first", "next"]);
+    const record = ctx.downloadHistory.records.read()[1];
+    assert.equal(record.status, "paused");
+    assert.equal(record.baseVersionId, "first");
+    assert.equal(record.versionId, "custom");
+  } finally { release(); await ctx.stop(); }
+});
+
+test("built-in catalog follows the Cordis registry and declared dependencies", async () => {
+  const { createLauncherKernel, listBuiltinPlugins, SettingsService, DownloadService } = await import("./index.ts");
+  const ctx = createLauncherKernel({}, [SettingsService, DownloadService]);
+  await ctx.start();
+  try {
+    const entries = listBuiltinPlugins(ctx);
+    assert.deepEqual(entries.map(entry => entry.id), ["backend", "settings", "downloads"]);
+    assert.ok(entries.every(entry => entry.status === "active" && entry.description.length > 0));
+    assert.deepEqual(entries[2].dependencies, ["settings", "backend"]);
+    ctx.registry.get(DownloadService)?.dispose();
+    assert.ok(!listBuiltinPlugins(ctx).some(entry => entry.id === "downloads"));
+  } finally { await ctx.stop(); }
+});
+
+test("storage blocks root changes while the game is running", async () => {
+  const { createLauncherKernel } = await import("./index.ts");
+  const ctx = createLauncherKernel();
+  await ctx.start();
+  try {
+    const original = ctx.settings.current.gameRoot;
+    ctx.game.state.publish({ status: "running", versionId: "1.21", windowVisible: true });
+    await assert.rejects(ctx.storage.changeRoot("new"), /关闭游戏/);
+    assert.equal(ctx.storage.busy.read(), false);
+    assert.equal(ctx.settings.current.gameRoot, original);
+  } finally { await ctx.stop(); }
+});
+
+test("CerlUI themes provide valid light and dark palettes and handle legacy settings", async () => {
+  const { schemeKey, hexToRgb } = await import("../lib/theme.ts");
+  const { M3_SCHEMES } = await import("cerlui-kit2/theme");
+  assert.equal(schemeKey(undefined), "baseline");
+  assert.equal(schemeKey("constructor" as never), "baseline");
+  for (const key of Object.keys(M3_SCHEMES) as (keyof typeof M3_SCHEMES)[]) {
+    assert.equal(schemeKey(key), key);
+    const { light, dark, pattern } = M3_SCHEMES[key];
+    assert.ok(pattern);
+    assert.notEqual(light.surface, dark.surface);
+    for (const palette of [light, dark]) {
+      for (const role of ["primary", "onPrimary", "surface", "onSurface", "surfaceContainerHigh", "outline"]) {
+        assert.ok(!hexToRgb(palette[role]).includes("NaN"), key + "/" + role);
+      }
+    }
+  }
 });

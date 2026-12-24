@@ -9,7 +9,7 @@
 Java 版 × 基岩版 · 一个应用全搞定
 
 <p>
-  <a href="https://github.com/Cerlesse-studio/Open-source-Minecraft-launcher/releases"><img alt="Version" src="https://img.shields.io/badge/version-index%200.2.1-2EA043?style=for-the-badge" /></a>
+  <a href="https://github.com/Cerlesse-studio/Open-source-Minecraft-launcher/releases"><img alt="Version" src="https://img.shields.io/badge/version-index%200.2.2-2EA043?style=for-the-badge" /></a>
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-GPL--3.0-3DA639?style=for-the-badge" /></a>
   <a href="https://github.com/Cerlesse-studio/Open-source-Minecraft-launcher/stargazers"><img alt="Stars" src="https://img.shields.io/github/stars/Cerlesse-studio/Open-source-Minecraft-launcher?style=for-the-badge&color=F5B400" /></a>
 </p>
@@ -22,7 +22,7 @@ Java 版 × 基岩版 · 一个应用全搞定
   <img alt="Cordis" src="https://img.shields.io/badge/Cordis-3-5546FF?style=flat-square" />
   <img alt="TypeScript" src="https://img.shields.io/badge/TypeScript-6-3178C6?style=flat-square&logo=typescript&logoColor=white" />
   <img alt="Tailwind" src="https://img.shields.io/badge/Tailwind-4-06B6D4?style=flat-square&logo=tailwindcss&logoColor=white" />
-  <img alt="DaisyUI" src="https://img.shields.io/badge/DaisyUI-5-5A0EF8?style=flat-square&logo=daisyui&logoColor=white" />
+  <img alt="CerlUI" src="https://img.shields.io/badge/CerlUI-1.3.0-6750a4?style=flat-square" />
 </p>
 
 <p>
@@ -38,7 +38,7 @@ Java 版 × 基岩版 · 一个应用全搞定
 ---
 
 > [!TIP]
-> **index 0.2.1 重点更新**：全面转向 **Cordis 微内核插件化架构** 与 **Astro 7 + DaisyUI 5 性能重构**，同时大幅增强 Rust 分片下载引擎与 Electron 桌面壳运行时性能；保留全部原有打包命令（`npm run package*` / `npm run electron:build*`）。
+> **index 0.2.2** 修复首次启动时工作目录缺失和账户保存异常，统一模组安装目录，增加加载器匹配校验和指定依赖版本查询。[查看更新记录](docs/changelog-0.2.2.md)
 
 ## 🔌 index 0.2.1：插件化与性能提升
 
@@ -46,8 +46,8 @@ Java 版 × 基岩版 · 一个应用全搞定
 
 | 改进项 | 实现方式与收益 |
 | :-- | :-- |
-| **核心服务插件化（DI）** | 引入 [`@cordisjs/core`](https://cordis.js.org) 微内核（`src/core/`），将 `settings`、`theme`、`notify`、`backend`、`extensions` 五大核心能力拆分为声明式依赖注入插件，按依赖拓扑有序启停，解耦顶层组件状态。 |
-| **扩展 `ForkScope` 隔离** | 每个已启用扩展都运行在独立的 Cordis `ForkScope` 中；停用、重载或关闭「开发者选项 → 启用扩展功能」总开关时，自动 `dispose()` 清理全部事件监听、副作用与 WASM 实例，杜绝监听器堆积与内存泄漏。 |
+| **核心服务插件化（DI）** | 渲染进程通过 Cordis 管理设置、主题、通知、后端事件、账户、版本库、版本管理、下载、下载历史、安装队列、安装执行、联机、游戏与扩展。Electron 主进程单独管理原生核心、桌面命令、系统操作、更新、开发者工具和 IPC。 |
+| **扩展 `ForkScope` 隔离** | 每个已启用扩展拥有独立作用域。停用或重载时释放监听器与副作用。扩展无法直接取得主进程的 Cordis 上下文。 |
 | **受控事件桥接（`ctx`）** | 扩展后台脚本在兼容 `launcher.*` 与 `chrome.*` API 之外，可直接通过受控 `ctx.on` / `ctx.effect` 订阅核心生命周期事件（如 `game/launch`、`game/exit`、`settings/change`），卸载时自动解绑。 |
 | **统一通知与 IPC 事件总线** | `BackendService` 将 Electron / Rust 底层事件统一桥接为强类型 Cordis 事件，组件通过 `useCordis` / `useService` / `useCordisEvent` 按需订阅，卸载即自动释放。 |
 
@@ -55,8 +55,8 @@ Java 版 × 基岩版 · 一个应用全搞定
 
 | 优化维度 | 具体措施与效果 |
 | :-- | :-- |
-| **Astro 7 静态壳 + 轻量 UI 体系** | 从纯 SPA 迁移至 **Astro 7 静态壳 + React 19 Islands**，移除重型 `radix-ui` 依赖，改用 **DaisyUI 5 + 轻量原生菜单原语**（`menu-primitives.tsx`），减少前端运行态包体积与组件树开销。 |
-| **构建期 CSS 兼容降级（零运行时开销）** | 新增 `chromium108CssCompatPlugin`（`src/lib/cssCompat.ts`），在构建期静态转换 Tailwind v4 / DaisyUI v5 的 `oklch()` / `oklab()` / `color-mix()`，兼容 Electron 22（Chromium 108）且不增加任何客户端运行负担。 |
+| **Astro 7 静态壳 + 轻量 UI 体系** | 从纯 SPA 迁移至 **Astro 7 静态壳 + React 19 Islands**，移除重型 `radix-ui` 依赖，使用 **[cerlui-kit2](https://www.npmjs.com/package/cerlui-kit2)** 的主题、设计令牌和 Web Components。依赖表单、键盘和引用的 React 控件使用同一套令牌。可在设置中切换六种配色。 |
+| **构建期 CSS 兼容降级（零运行时开销）** | 新增 `chromium108CssCompatPlugin`（`src/lib/cssCompat.ts`），在构建期静态转换 Tailwind v4 / CerlUI 的 `oklch()` / `oklab()` / `color-mix()`，兼容 Electron 22（Chromium 108）且不增加任何客户端运行负担。 |
 | **细粒度分块与主题节流** | `astro.config.mjs` 将 `vendor-react`、`vendor-ui`、`vendor-icons` 拆分缓存；`ThemeService` 通过 `requestAnimationFrame` 合并高频主题变更，`SettingsService` 采用 200ms 防抖落盘，避免连续重排与磁盘抖动。 |
 | **Rust 并发下载引擎升级** | 重构 `src-tauri/src/download/` 的分段调度（`segments.rs`）、断点续传（`resume.rs`）、完整性校验（`verify.rs`）与结构化错误分类，提升大文件并发吞吐并在取消时彻底释放句柄与临时分片。 |
 | **Electron IPC 合并与三层裁剪** | 高频 `core:event` 按 16ms 窗口批量合并为 `core:events` 防止日志洪峰卡顿界面；结合 L1 打包裁剪（精简语言包与冗余库）、L2 Fuse 加固与 L3 源码级 GN 裁剪配置压缩体积与内存占用。 |
@@ -161,7 +161,7 @@ Java 版 × 基岩版 · 一个应用全搞定
 <a href="https://github.com/Cerlesse-studio/Open-source-Minecraft-launcher/releases"><img alt="Download" src="https://img.shields.io/badge/前往%20Releases%20下载-2EA043?style=for-the-badge&logo=github&logoColor=white" /></a>
 
 > [!NOTE]
-> 当前源码版本为 **index 0.2.1**（包清单版本 `0.2.1`）。GitHub Releases 的安装包可能滞后于仓库代码；以 Releases 页面实际提供的版本为准，或按下方方式从源码构建。
+> 当前源码版本为 **index 0.2.2**（包清单版本 `0.2.2`）。GitHub Releases 的安装包可能滞后于仓库代码；以 Releases 页面实际提供的版本为准，或按下方方式从源码构建。
 >
 > Windows 10 / 11 无需安装 WebView2；Electron 自带 Chromium。暂不支持 Windows 7 / 8 / 8.1。
 >
@@ -210,6 +210,15 @@ cargo run    --manifest-path src-tauri/Cargo.toml --example smoke -- 1.8.9
 
 </details>
 
+### GitHub Actions 一键发布
+
+将工作流和完整源码提交到 GitHub 默认分支。在 **Actions → 一键打包与发布 → Run workflow** 选择待发布分支，保持“发布到 GitHub Releases”勾选并运行。取消勾选时仅生成可下载的构建产物。
+
+- 标签自动取自 `package.json`，例如 `v0.2.2`。发布新版本前请同步 npm 和 Rust 版本及锁文件。也可直接推送同名版本标签触发发布。
+- Windows x64 生成安装版和便携版，macOS Apple Silicon 生成 DMG 和 ZIP，Linux x64 生成 AppImage。三个平台成功后统一生成 OTA 清单和 SHA256SUMS.txt。
+- 仅发布任务使用 GitHub 自动提供的写入令牌。仓库规则需允许 Actions 创建标签及 Release。已发布的同名版本不会被覆盖。上传中断时可重跑同一提交的失败任务续传草稿。
+- 推送到 main、master 或向其提交 PR 仅构建。默认不提供平台代码签名或 macOS 公证。
+
 ## 🧩 扩展系统
 
 扩展系统基于 **Cordis 微内核插件化架构**（`src/core/services/extensions.ts`），每个扩展运行在独立的 `ForkScope` 隔离作用域中；同时支持两种扩展格式，并安装到同一个目录：
@@ -219,7 +228,7 @@ cargo run    --manifest-path src-tauri/Cargo.toml --example smoke -- 1.8.9
 
 支持安装 `.zip` / `.crx`、载入已解压目录、生成内置示例、启用 / 停用、导出 ZIP 与卸载；停用、重载或关闭开发者总开关时会自动 `dispose()` 对应 `ForkScope`，释放全部事件监听器与 WASM 实例。扩展控制台会记录后台脚本 `console` 输出、消息处理与 Rust 调用。
 
-- 安装位置：`<游戏目录>/extensions/`（未配置游戏目录时为 `~/.cobble/extensions/`）。
+- 安装位置：`<游戏目录>/extensions/`（可在设置中查看当前游戏目录）。
 - **安全边界**：扩展在启动器界面进程里执行 JavaScript，**不是浏览器级沙箱**；`.crx` 只剥离容器头，不校验 Chrome 签名链。请只安装可信来源的扩展。
 - **兼容范围**：没有网页上下文，不支持 content script、tabs / windows、网络拦截与页面脚本注入；权限字段仅作展示。
 - 完整开发指南与 API 对照：[docs/extensions.md](docs/extensions.md)。
@@ -268,8 +277,8 @@ cargo run    --manifest-path src-tauri/Cargo.toml --example smoke -- 1.8.9
 
 ```mermaid
 flowchart LR
-    UI["Astro 7 + React 19 + DaisyUI 5<br/>静态壳 · Islands · i18n"] --> K["Cordis 微内核<br/>settings · theme · notify · backend · extensions"]
-    K -->|Electron IPC / 16ms 批量合并| E["Electron 主进程<br/>窗口 · preload · Fuse · 更新器"]
+    UI["Astro 7 + React 19 + CerlUI<br/>静态壳 · Islands · i18n"] --> K["渲染进程 Cordis<br/>账户 · 版本库 · 下载 · 安装队列 · 联机 · 启动 · 扩展"]
+    K -->|Electron IPC / 16ms 批量合并| E["Electron 主进程 Cordis<br/>桌面命令 · IPC · 原生核心生命周期"]
     E -->|line-delimited JSON over stdio| R["Rust 核心进程"]
     R --> D["分段并发下载 / 镜像 / 校验"]
     R --> G["Java · 基岩版启动"]
@@ -279,13 +288,41 @@ flowchart LR
     E --> U["自动更新<br/>GitHub Releases"]
 ```
 
+### 添加内置插件
+
+两个进程各自维护一个 Cordis Context。渲染进程的入口在 **src/core/index.ts**，主进程的入口在 **electron/kernel.cjs**。Rust 继续以独立进程运行，使用标准输入输出传递 JSON 消息。
+
+渲染进程示例，在 createLauncherKernel 返回前注册以下插件，就可以在游戏启动时显示一次通知。
+
+```ts
+ctx.plugin({
+  name: "launch-notice",
+  inject: ["game", "notify"],
+  apply(scope) {
+    scope.on("game/launch", status => {
+      scope.notify.send("success", "游戏已启动", status.versionId ?? undefined);
+    });
+  },
+});
+```
+
+- 用 `scope.on` 订阅事件，用 `scope.effect` 返回定时器、外部监听器等资源的清理函数。调用注册返回值的 `dispose()` 会卸载这个插件。
+- React 组件通过 `useService` 获取服务，通过 `useSnapshot` 读取状态，通过 `useCordisEvent` 订阅事件。游戏、下载、联机日志和账户状态不依赖页面是否挂载。
+- `ctx.installQueue` 串行调度 Java 版和基岩版安装，持久化等待中的任务。`ctx.installer` 在游戏目录可用时接管执行、暂停与取消，`ctx.downloadHistory` 保存最近 40 条记录。无须挂载 React 页面。
+- `ctx.versions` 负责版本校验、修复和删除，`ctx.library` 负责清单和本地扫描，`ctx.game` 负责游戏进程生命周期。
+- `launcherPlugins` 列出默认内置插件。无界面宿主可以用 `createLauncherKernel(api, [SettingsService, DownloadService, VersionService])` 单独装配版本管理及其依赖。后端事件桥始终注册。桌面界面依赖完整配置。进入「扩展管理 → 内置插件」可按功能、名称和 ID 搜索，查看运行状态和依赖关系。此列表仅展示渲染进程中已注册的内置插件，不提供停用与卸载操作。
+- `ctx.multiplayer` 管理联机状态、最近 240 条日志和 EasyTier 启停。联机页与下载页共用安装请求及进度，房间交互和网络探测仍由联机页负责。
+- 主进程内置插件通过 `scope.desktopCommands.register(scope, handlers)` 注册命令。所有渲染进程请求先经过来源检查，只有受信任的主进程代码可以直接使用 `nativeCore`。
+- `npm test` 覆盖桌面命令分发、插件卸载与渲染服务。测试中可以向 `createLauncherKernel` 传入部分后端函数，使用本地替身验证业务流程。
+
 <details>
 <summary><b>📁 目录结构</b></summary>
 
 | 路径 | 职责 |
 | :-- | :-- |
-| `src/core/` | Cordis 微内核入口、服务插件（`settings` / `theme` / `notify` / `backend` / `extensions`）与 React Hooks |
-| `src/` | Astro 页面入口、React 界面、DaisyUI 组件、i18n、扩展运行时与视图 |
+| `src/core/` | 渲染进程插件注册、服务、类型化事件和 React Hooks |
+| `electron/kernel.cjs` | 主进程插件注册、命令分发、IPC 权限校验和退出清理 |
+| `src/` | Astro 页面入口、React 界面、CerlUI 组件、i18n、扩展运行时与视图 |
 | `src/lib/cssCompat.ts` | 构建期 Chromium 108 CSS 兼容降级插件（`oklch` / `color-mix` 静态转换） |
 | `astro.config.mjs` | Astro 7 静态构建、Vite 分块与 CSS 兼容插件配置 |
 | `electron/` | Electron 主进程、preload、后台日志窗口、Fuse 加固、更新器与打包脚本 |
@@ -350,7 +387,17 @@ Windows 支持商店 / GDK / UWP 基岩版客户端与 BDS。Linux 支持 Mojang
 <details>
 <summary><b>💾 存档在哪？如何备份？</b></summary>
 
-默认 `~/.cobble`，直接复制整个目录即可。账户与更新缓存位于应用数据目录，不在游戏目录中。
+进入 **设置 → 文件与数据管理** 查看实际路径、复制路径或用系统文件管理器打开。新安装的桌面版在下列目录中建立 `Open-source-Minecraft-launcher` 文件夹。
+
+| 系统 | 默认位置 |
+|---|---|
+| Windows | `%LOCALAPPDATA%`，未设置时使用系统应用数据目录 |
+| macOS | `~/Library/Application Support` |
+| Linux | `$XDG_DATA_HOME`，未设置时使用 `~/.local/share` |
+
+- `launcher-data/` 存放配置、账户、实例索引、日志和界面数据。`game-data/` 存放游戏版本、资源、存档、模组和扩展。开发版仍使用项目目录，Windows 便携版优先使用程序所在目录。旧版的 `data/`、`.minecraft/` 和现有用户数据目录会优先复用，不自动搬移。
+- **切换目录** 只更改游戏保存位置。**迁移游戏数据** 将当前数据复制到空目录，成功后切换并保留原文件。请先退出游戏、关闭联机并完成下载。遇到符号链接或特殊文件时会中止，失败后请检查目标中已复制的文件。
+- **全量备份** 包含游戏根目录和启动器配置，排除启动器的缓存、日志、崩溃报告和 Chromium 的 `web/` 目录，不含外部实例目录。请选择两个数据目录以外的位置。备份可能包含账户信息和扩展脚本，请妥善保存。恢复会覆盖同名文件并保留当前游戏根目录。换系统后请重新检查 Java 和外部实例路径。
 </details>
 
 <details>
@@ -364,7 +411,7 @@ Windows 支持商店 / GDK / UWP 基岩版客户端与 BDS。Linux 支持 Mojang
 - **扩展不是安全沙箱**：只安装可信扩展；Chrome 扩展仅兼容常用 API 子集，没有 content script、tabs、网络拦截等网页能力。
 - **纯 P2P 依赖公网 IPv6**：公益节点模式需要第三方 EasyTier 节点，节点可用性与线路质量不由本项目保证。
 - **macOS / Linux 未完整真机回归**：Java 版、EasyTier 与 Linux BDS 已实现；macOS 无官方 BDS，Linux BDS 仅官方 `bin-linux`（Ubuntu x86_64）。
-- **预编译包可能滞后**：GitHub Releases 的版本可能落后于仓库 `index 0.2.1` 代码。
+- **预编译包可能滞后**：GitHub Releases 的版本可能落后于仓库 `index 0.2.2` 代码。
 - **未代码签名**：Windows / macOS 可能提示未知发布者或无法验证开发者。
 - **PCL2 主页为部分兼容**：无法还原的 XAML 元素会在主页标题旁标记，未支持的动作会提示「暂不支持」。
 

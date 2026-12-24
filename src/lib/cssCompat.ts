@@ -35,7 +35,12 @@ const COLOR_RGB_MAP: Record<string, string> = {
   "--color-ember": "var(--ember-rgb, 251, 146, 60)",
   "--grass-bright": "var(--grass-bright-rgb, 129, 140, 248)",
   "--color-grass-bright": "var(--grass-bright-rgb, 129, 140, 248)",
-  /* DaisyUI v5 default dark semantic palette */
+  "--card-solid": "var(--card-rgb, 29, 27, 32)",
+  "--background-solid": "var(--background-rgb, 20, 18, 24)",
+  "--md-sys-color-outline-variant": "var(--border-rgb, 73, 69, 79)",
+  "--md-sys-color-outline": "var(--input-rgb, 147, 143, 153)",
+  "--md-sys-color-primary": "var(--primary-rgb, 208, 188, 255)",
+  /* Legacy semantic aliases used by the desktop shell. */
   "--color-base-100": "var(--background-rgb, 29, 35, 42)",
   "--color-base-200": "var(--card-rgb, 25, 30, 36)",
   "--color-base-300": "var(--muted-rgb, 21, 25, 30)",

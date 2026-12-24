@@ -96,4 +96,17 @@ function Button({
   );
 }
 
+// Direct kit control for actions that do not need native form or ref forwarding.
+export function CerlButton({ children, icon, variant = "filled", disabled, onClick }: {
+  children: React.ReactNode;
+  icon?: React.ReactNode;
+  variant?: "filled" | "tonal" | "outlined" | "text";
+  disabled?: boolean;
+  onClick: () => void;
+}) {
+  return React.createElement("md-button", {
+    variant, disabled: disabled ? "" : undefined, onClick: disabled ? undefined : onClick,
+  }, icon && <span slot="icon" className="inline-flex">{icon}</span>, children);
+}
+
 export { Button, buttonVariants };

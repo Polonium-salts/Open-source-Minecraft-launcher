@@ -1,5 +1,5 @@
 import { Service, type Context } from "@cordisjs/core";
-import { subscribe } from "../../lib/backend.ts";
+import * as backend from "../../lib/backend.ts";
 import "../types.ts";
 
 /**
@@ -7,22 +7,26 @@ import "../types.ts";
  * typed Cordis lifecycle events and guarantees clean unsubscribe on disposal.
  */
 export class BackendService extends Service {
+  api: typeof backend = backend;
+
   constructor(ctx: Context) {
     super(ctx, "backend", true);
   }
 
-  protected override start(): void {
+  protected override async start() {
+    const { subscribe } = this.api;
+    const bindings: Promise<void>[] = [];
     let disposed = false;
     const cleanups: Array<() => void> = [];
 
     const track = (promise: Promise<() => void>) => {
-      void promise.then((unlisten) => {
+      bindings.push(promise.then((unlisten) => {
         if (disposed) {
           unlisten();
         } else {
           cleanups.push(unlisten);
         }
-      });
+      }).catch((error) => console.warn("后端事件订阅失败", error)));
     };
 
     track(
@@ -40,16 +44,12 @@ export class BackendService extends Service {
     track(
       subscribe("game:status", (status) => {
         this.ctx.emit("backend/game-status", status);
-        if (status.state === "running") {
-          this.ctx.emit("game/launch", status);
-        }
       }),
     );
 
     track(
       subscribe("game:exit", (payload) => {
         this.ctx.emit("backend/game-exit", payload);
-        this.ctx.emit("game/exit", payload);
       }),
     );
 
@@ -65,11 +65,17 @@ export class BackendService extends Service {
       }),
     );
 
+    track(subscribe("multiplayer:status", payload => this.ctx.emit("backend/multiplayer-status", payload)));
+    track(subscribe("multiplayer:log", payload => this.ctx.emit("backend/multiplayer-log", payload)));
+    track(subscribe("multiplayer:clone", payload => this.ctx.emit("backend/multiplayer-clone", payload)));
+    track(subscribe("update:progress", payload => this.ctx.emit("backend/update-progress", payload)));
+
     this.ctx.effect(() => () => {
       disposed = true;
       while (cleanups.length > 0) {
         cleanups.pop()?.();
       }
     });
+    await Promise.all(bindings);
   }
 }

@@ -4445,27 +4445,10 @@ fn provision_unix_mcpelauncher(
             download_asset_url.clone(),
             format!("https://ghproxy.net/{download_asset_url}"),
         ];
-        let mut bytes_written = false;
-        for dl_url in candidate_dl_urls {
-            if let Ok(resp) = client
-                .get(&dl_url)
-                .header("User-Agent", "CobbleLauncher")
-                .send()
-                .await
-            {
-                if resp.status().is_success() {
-                    if let Ok(data) = resp.bytes().await {
-                        if tokio::fs::write(&target_pkg, &data).await.is_ok() {
-                            bytes_written = true;
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-        if !bytes_written {
-            return Err("下载 MCPELauncher 安装包失败".to_string());
-        }
+        download::download(
+            download::DownloadRequest::new(&download_asset_url, &target_pkg)
+                .sources(candidate_dl_urls.to_vec()),
+        ).await.map_err(|error| format!("下载 MCPELauncher 安装包失败：{error}"))?;
 
         #[cfg(target_os = "macos")]
         {

@@ -89,6 +89,52 @@ pub async fn sha1_file(path: &Path) -> Result<String, String> {
     Ok(format!("{:x}", hasher.finalize()))
 }
 
+/// Only read offsets for which every preceding range has been flushed.
+/// The watch channel holds one offset, never a queue of out-of-order payloads.
+pub(super) async fn hash_ready_prefix(
+    path: &Path,
+    total: u64,
+    mut ready: tokio::sync::watch::Receiver<u64>,
+) -> Result<String, DownloadError> {
+    let io = |err| DownloadError::Verify(format!("无法读取 {}: {err}", path.display()));
+    let mut offset = 0;
+    let mut hasher = Sha1::new();
+    let mut file = None;
+    let mut buf = vec![0; 256 * 1024];
+    while offset < total {
+        let end = *ready
+            .wait_for(|&end| end > offset)
+            .await
+            .map_err(|_| DownloadError::Incomplete)?;
+        let path = path.to_owned();
+        // Keep CPU-bound hashing and sequential reads off the async network
+        // scheduler. Only one blocking job per file can be in flight.
+        let (reader, next_hash, buffer) = tokio::task::spawn_blocking(move || {
+            use std::io::Read;
+            let mut reader = match file {
+                Some(reader) => reader,
+                None => std::fs::File::open(path)?,
+            };
+            let mut remaining = end - offset;
+            while remaining > 0 {
+                let len = remaining.min(buf.len() as u64) as usize;
+                reader.read_exact(&mut buf[..len])?;
+                hasher.update(&buf[..len]);
+                remaining -= len as u64;
+            }
+            Ok::<_, std::io::Error>((reader, hasher, buf))
+        })
+        .await
+        .map_err(|e| DownloadError::Verify(e.to_string()))?
+        .map_err(io)?;
+        file = Some(reader);
+        hasher = next_hash;
+        buf = buffer;
+        offset = end;
+    }
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
 /// Cheap completeness check used before downloading thousands of assets.
 pub fn looks_complete(path: &Path, expected_size: Option<u64>) -> bool {
     match (std::fs::metadata(path), expected_size) {
@@ -132,9 +178,6 @@ pub(super) async fn verify_and_commit(
         }
     }
 
-    if fs::try_exists(dest).await.unwrap_or(false) {
-        let _ = fs::remove_file(dest).await;
-    }
     fs::rename(part, dest)
         .await
         .map_err(|source| DownloadError::CommitRename {

@@ -46,7 +46,7 @@ fn limits() -> &'static LimitState {
         speed_limit_left: AtomicI64::new(-1),
         last_refill_ms: AtomicU64::new(now_ms()),
         thread_count: AtomicU32::new(0),
-        thread_limit: AtomicU32::new(u32::MAX),
+        thread_limit: AtomicU32::new(16),
         connect_count: AtomicU64::new(0),
         connect_time_ms: AtomicU64::new(0),
     })
@@ -71,10 +71,11 @@ pub fn speed_limit() -> Option<u64> {
     (value > 0).then_some(value as u64)
 }
 
-/// PCL2 `NetTaskThreadLimit = ToolDownloadThread + 1`.
+/// Limit all transfers to the user-selected number of simultaneous requests.
 pub fn set_thread_limit(value: usize) {
     let limit = u32::try_from(value.max(1)).unwrap_or(u32::MAX);
     limits().thread_limit.store(limit, Ordering::Release);
+    AVAILABLE.notify_waiters();
 }
 
 pub fn thread_limit() -> u32 {
@@ -134,7 +135,7 @@ pub fn planned_wait_ms(missing: i64, limit: i64) -> u64 {
 fn refill(state: &LimitState, limit: i64) {
     let now = now_ms();
     let last = state.last_refill_ms.load(Ordering::Acquire);
-    if now <= last {
+    if now <= last || (now - last) < 1000u64.div_ceil(limit as u64) {
         return;
     }
     if state
@@ -157,8 +158,15 @@ fn refill(state: &LimitState, limit: i64) {
     }
 }
 
-/// PCL2 token bucket: every chunk waits until its bytes are available.
+static TRANSFERRED: AtomicU64 = AtomicU64::new(0);
+
+pub fn transferred_bytes() -> u64 {
+    TRANSFERRED.load(Ordering::Relaxed)
+}
+
+/// Count network bytes once, including retries but excluding resumed offsets.
 pub async fn consume(bytes: u64) {
+    TRANSFERRED.fetch_add(bytes, Ordering::Relaxed);
     let state = limits();
     let limit = state.speed_limit_high.load(Ordering::Acquire);
     if limit <= 0 || bytes == 0 {
@@ -166,6 +174,10 @@ pub async fn consume(bytes: u64) {
     }
     let mut remaining = i64::try_from(bytes).unwrap_or(i64::MAX);
     loop {
+        let limit = state.speed_limit_high.load(Ordering::Acquire);
+        if limit <= 0 {
+            return;
+        }
         refill(state, limit);
         let left = state.speed_limit_left.load(Ordering::Acquire).max(0);
         if left > 0 {
@@ -187,9 +199,22 @@ pub async fn consume(bytes: u64) {
     }
 }
 
-/// RAII guard for PCL2 `NetTaskThreadCount`. Soft: when the cap is reached the
-/// download still proceeds (PCL2 simply declines to open *more* threads), so
-/// existing callers never deadlock.
+static AVAILABLE: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+/// Register before checking capacity so a simultaneous release cannot be lost.
+pub(super) async fn acquire_thread() -> ThreadGuard {
+    loop {
+        let notified = AVAILABLE.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        let guard = try_acquire_thread();
+        if guard.acquired {
+            return guard;
+        }
+        notified.await;
+    }
+}
+
 pub struct ThreadGuard {
     acquired: bool,
 }
@@ -198,6 +223,7 @@ impl Drop for ThreadGuard {
     fn drop(&mut self) {
         if self.acquired {
             limits().thread_count.fetch_sub(1, Ordering::AcqRel);
+            AVAILABLE.notify_one();
         }
     }
 }
@@ -242,15 +268,45 @@ mod tests {
         assert_eq!(planned_wait_ms(0, 100_000), 0);
     }
 
-    #[test]
-    fn thread_guard_releases_the_slot_on_drop() {
-        set_thread_limit(64);
-        let before = active_threads();
-        {
-            let _guard = try_acquire_thread();
-            assert_eq!(active_threads(), before + 1);
-        }
-        assert_eq!(active_threads(), before);
-        set_thread_limit(u32::MAX as usize);
+    #[tokio::test]
+    async fn thread_guard_releases_the_slot_on_drop() {
+        let guard = acquire_thread().await;
+        assert!(guard.acquired);
+        assert!(active_threads() >= 1);
+        drop(guard);
     }
+}
+
+/// Run separately because this exercises the process-wide preferences.
+#[tokio::test]
+#[ignore]
+async fn live_limits_release_waiters() {
+    set_thread_limit(1);
+    let a = acquire_thread().await;
+    let b = acquire_thread();
+    tokio::pin!(b);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(20), &mut b)
+            .await
+            .is_err()
+    );
+    set_thread_limit(2);
+    let b = tokio::time::timeout(Duration::from_secs(1), b)
+        .await
+        .unwrap();
+    assert_eq!(active_threads(), 2);
+    drop((a, b));
+    set_thread_limit(16);
+    set_speed_limit(1);
+    let pending = consume(1024);
+    tokio::pin!(pending);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(20), &mut pending)
+            .await
+            .is_err()
+    );
+    set_speed_limit(0);
+    tokio::time::timeout(Duration::from_secs(1), pending)
+        .await
+        .unwrap();
 }

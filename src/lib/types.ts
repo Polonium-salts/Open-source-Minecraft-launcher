@@ -175,6 +175,7 @@ export interface JavaMapUpdate {
 }
 
 export interface LoaderSelection {
+  versionIsolation?: VersionIsolation;
   instanceName?: string;
   loaderType?: "forge" | "neoforge" | "fabric" | "quilt";
   loaderVersion?: string;
@@ -233,6 +234,11 @@ export interface ContentFile {
 }
 
 export interface ContentVersionItem {
+  dependencies?: {
+    project_id: string | null;
+    version_id: string | null;
+    dependency_type: "required" | "optional";
+  }[];
   id: string;
   name: string;
   versionNumber: string;
@@ -345,6 +351,7 @@ export interface InstallProgress {
 }
 
 export interface DownloadHistoryRecord {
+  baseVersionId?: string;
   id: string;
   versionId: string;
   status: "completed" | "failed" | "paused" | "cancelled";
@@ -658,6 +665,7 @@ export interface LauncherSettings {
   /** Accent color as `#rrggbb`; `DEFAULT_ACCENT` is used when empty. */
   customThemeColor: string;
   themeMode: ThemeMode;
+  colorScheme?: keyof typeof import("cerlui-kit2/theme").M3_SCHEMES;
   backgroundType: BackgroundType;
   customBackgroundPath: string;
   backgroundBlur: number;
@@ -683,7 +691,7 @@ export interface LauncherSettings {
   statusText: string;
   /** Replaces the launch button label; empty keeps the default per edition. */
   launchButtonText: string;
-  /** Master switch for the extension system and its sidebar entry. */
+  /** Always true — the extension system is a fixed part of the launcher. */
   enableExtensions: boolean;
   /** Allow F12 / Ctrl+Shift+I to open Chromium DevTools. */
   enableDevTools: boolean;

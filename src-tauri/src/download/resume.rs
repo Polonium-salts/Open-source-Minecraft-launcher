@@ -24,6 +24,37 @@ pub(crate) struct ResumeMeta {
 }
 
 impl ResumeMeta {
+    // Resplit ranges may be out of order. Reject holes, overlaps, duplicate
+    // completions and byte counts that disagree with the ranges on disk.
+    fn valid(&self) -> bool {
+        if self.total == 0 || self.segments.is_empty() {
+            return false;
+        }
+        let mut sorted = self.segments.clone();
+        sorted.sort_unstable();
+        let mut next = 0;
+        for (start, end) in sorted {
+            if start != next || end < start || end >= self.total {
+                return false;
+            }
+            next = end + 1;
+        }
+        let mut counted = vec![false; self.segments.len()];
+        let mut done = 0;
+        for &id in &self.completed {
+            let i = id as usize;
+            let Some(&(start, end)) = self.segments.get(i) else {
+                return false;
+            };
+            if counted[i] {
+                return false;
+            }
+            counted[i] = true;
+            done += end - start + 1;
+        }
+        next == self.total && done == self.done_bytes
+    }
+
     pub fn missing(&self, index: u32) -> bool {
         !self.completed.contains(&index)
     }
@@ -47,7 +78,7 @@ pub fn resume_progress(dest: &Path) -> Option<u64> {
     let text = std::fs::read_to_string(resume_meta_path(&part)).ok()?;
     let meta: ResumeMeta = serde_json::from_str(&text).ok()?;
     let length = std::fs::metadata(&part).ok()?.len();
-    if meta.total == 0 || length != meta.total {
+    if length != meta.total || !meta.valid() {
         return None;
     }
     (meta.done_bytes > 0).then_some(meta.done_bytes.min(meta.total))
@@ -55,7 +86,9 @@ pub fn resume_progress(dest: &Path) -> Option<u64> {
 
 pub(super) async fn read_resume_meta(part: &Path) -> Option<ResumeMeta> {
     let text = fs::read_to_string(resume_meta_path(part)).await.ok()?;
-    serde_json::from_str(&text).ok()
+    serde_json::from_str::<ResumeMeta>(&text)
+        .ok()
+        .filter(ResumeMeta::valid)
 }
 
 /// 先写临时文件再改名，避免写一半的 JSON 让续传彻底失效。
@@ -83,4 +116,27 @@ pub(super) async fn write_resume_meta(part: &Path, meta: &ResumeMeta) -> Result<
 pub(super) async fn discard_partial(part: &Path) {
     let _ = fs::remove_file(part).await;
     let _ = fs::remove_file(resume_meta_path(part)).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resume_requires_disjoint_complete_layout() {
+        let mut meta = ResumeMeta {
+            total: 12,
+            segments: vec![(0, 3), (8, 11), (4, 7)],
+            completed: vec![0, 2],
+            done_bytes: 8,
+        };
+        assert!(meta.valid());
+        meta.completed[1] = 0;
+        assert!(!meta.valid());
+        meta.completed[1] = 2;
+        meta.segments[1] = (7, 11);
+        assert!(!meta.valid());
+        meta.segments[1] = (9, 11);
+        assert!(!meta.valid());
+    }
 }

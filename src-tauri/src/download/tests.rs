@@ -262,6 +262,8 @@ async fn stalled_segments_fall_back_to_single_stream() {
 async fn resumes_without_refetching_completed_segments() {
     let payload = Arc::new(fixture_bytes(3_000_000));
     let server = spawn_range_server(payload.clone(), true, false).await;
+    use sha1::{Digest, Sha1};
+    let digest = format!("{:x}", Sha1::digest(payload.as_slice()));
     let dest = clean_fixture("resume.bin");
     let part = part_path(&dest);
     let total = payload.len() as u64;
@@ -296,6 +298,7 @@ async fn resumes_without_refetching_completed_segments() {
     let size = download(
         DownloadRequest::new(&server.url, &dest)
             .threads(4)
+            .sha1(Some(&digest))
             .resume(true)
             .sources(vec![server.url.clone()]),
     )
@@ -480,4 +483,79 @@ async fn unified_download_accounts_retries_in_the_shared_counter() {
     // 单流最多 MAX_RETRIES=3 次：第 1 次不计数，第 2/3 次各 +1；
     // Transport 类错误直连失败后还会走一轮代理，同样 +2。
     assert_eq!(counter.load(AtomicOrdering::Relaxed), 4);
+}
+
+/// Localhost microbenchmark; includes the fixture server's memory in process RSS.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore]
+async fn local_transfer_benchmark() {
+    let size = 64 * 1024 * 1024;
+    let server = spawn_range_server(Arc::new(vec![42; size]), true, false).await;
+    let dest = fixture_path("throughput.bin");
+    let started = std::time::Instant::now();
+    let downloaded = download(
+        DownloadRequest::new(&server.url, &dest)
+            .size(Some(size as u64))
+            .threads(16)
+            .resume(true)
+            .sources(vec![server.url.clone()]),
+    )
+    .await
+    .unwrap();
+    println!(
+        "64 MiB in {:?}, {:.1} MiB/s",
+        started.elapsed(),
+        64.0 / started.elapsed().as_secs_f64()
+    );
+    assert_eq!(downloaded, size as u64);
+    assert_eq!(std::fs::metadata(&dest).unwrap().len(), downloaded);
+    std::fs::remove_file(dest).unwrap();
+}
+
+#[tokio::test]
+async fn ranged_hash_and_progress_cover_exactly_the_payload() {
+    use sha1::{Digest, Sha1};
+    let bytes = Arc::new(fixture_bytes(4_123_457));
+    let expected = format!("{:x}", Sha1::digest(bytes.as_slice()));
+    let server = spawn_range_server(bytes.clone(), true, false).await;
+    let dest = clean_fixture("verified.bin");
+    let mut previous = 0;
+    let mut progress = |done, total, delta: u64| {
+        assert_eq!(done, previous + delta);
+        assert_eq!(total, bytes.len() as u64);
+        previous = done;
+    };
+    download(
+        DownloadRequest::new(&server.url, &dest)
+            .threads(8)
+            .sources(vec![server.url.clone()])
+            .sha1(Some(&expected))
+            .on_progress(&mut progress),
+    )
+    .await
+    .unwrap();
+    assert_eq!(previous, bytes.len() as u64);
+    assert_eq!(std::fs::read(&dest).unwrap(), *bytes);
+    std::fs::remove_file(dest).unwrap();
+}
+
+#[tokio::test]
+async fn stream_rejects_short_bodies_without_replacing_existing_file() {
+    let dest = clean_fixture("room-stream.bin");
+    std::fs::write(&dest, b"old").unwrap();
+    assert!(super::download_stream(&b"abc"[..], &dest, 4).await.is_err());
+    assert_eq!(std::fs::read(&dest).unwrap(), b"old");
+    assert!(!part_path(&dest).exists());
+    super::download_stream(&b"good"[..], &dest, 4)
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read(&dest).unwrap(), b"good");
+    std::fs::remove_file(dest).unwrap();
+}
+
+#[test]
+fn large_files_queue_more_ranges_without_tiny_fragments() {
+    let plan = compute_segments(512 * 1024 * 1024, 8);
+    assert!(plan.len() > 8);
+    assert_eq!(compute_segments(1024 * 1024, 64).len(), 2);
 }

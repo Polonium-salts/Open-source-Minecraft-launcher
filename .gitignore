@@ -49,3 +49,7 @@ release/
 /log4j2.xml
 /data/
 /.freebuff/
+
+# Local launcher state and game installations
+/game-data/
+/launcher-data/

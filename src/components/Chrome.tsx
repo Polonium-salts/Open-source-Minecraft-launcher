@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { getCurrentWindow } from "@/lib/desktop";
 import {
+  Boxes,
   Coffee,
   Copy,
   Download,
@@ -18,6 +19,7 @@ import { cn } from "cn";
 import { isDesktop } from "../lib/backend";
 import { useI18n } from "../lib/i18n";
 import type { GameStateName, OfflineSkinType, ViewId } from "../lib/types";
+import { Separator } from "@/components/ui/separator";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Avatar, StatusDot } from "./ui";
@@ -55,7 +57,7 @@ export function TitleBar({ demo, title }: { demo: boolean; title?: string }) {
   }, []);
 
   return (
-    <header className="navbar h-11 min-h-11 shrink-0 border-b border-base-300 bg-base-200/95 px-3 py-0 backdrop-blur-xs">
+    <header className="flex items-center h-11 min-h-11 shrink-0 bg-base-200 px-3 py-0 backdrop-blur-xs">
       <div className="flex items-center gap-2.5" data-desktop-drag-region>
         <img src="/logo.png" alt="" className="size-5 shrink-0 rounded-[4px] object-contain shadow-xs [image-rendering:pixelated]" />
         <span className="font-pixel text-[11px] tracking-[0.16em] text-base-content">
@@ -103,7 +105,7 @@ export function TitleBar({ demo, title }: { demo: boolean; title?: string }) {
         <Button
           variant="ghost"
           size="icon-xs"
-          className="size-7 text-base-content/70 hover:btn-error"
+          className="size-7 text-base-content/70 hover:bg-destructive hover:text-destructive-foreground"
           aria-label={t("关闭")}
           onClick={() => withWindow((window) => window.close())}
         >
@@ -121,6 +123,7 @@ const NAV_ITEMS: Array<{
   icon: typeof House;
 }> = [
   { id: "home", label: "主页", hint: "更新新闻与快速启动", icon: House },
+  { id: "version-select", label: "版本选择", hint: "版本选择", icon: Boxes },
   {
     id: "multiplayer",
     label: "联机",
@@ -128,11 +131,11 @@ const NAV_ITEMS: Array<{
     icon: Network,
   },
   { id: "download", label: "下载", hint: "下载新的游戏版本与进入下载进度", icon: Download },
-  { id: "extensions", label: "扩展", hint: "Chrome MV2/MV3 兼容与 Rust + JS 扩展系统", icon: Puzzle },
+  { id: "extensions", label: "扩展", hint: "查看内置插件功能，管理用户扩展", icon: Puzzle },
   { id: "settings", label: "设置", hint: "启动器总设置", icon: Settings2 },
 ];
 
-export function Sidebar({
+export function LauncherNavigation({
   view,
   onNavigate,
   onPrefetch,
@@ -206,72 +209,17 @@ export function Sidebar({
     : mojangSkinName?.trim() || playerName;
 
   return (
-    <aside
-      className={cn(
-        "flex shrink-0 flex-col border-r border-base-300 bg-base-200 py-4 transition-[width] duration-200",
-        collapsed ? "w-[72px] px-2" : "w-[232px] px-3",
-      )}
-    >
-      {/* Collapsed, every control becomes a rounded square of the same size so
-          the rail reads as one column instead of alternating wide/round rows. */}
-      <button
-        className={cn(
-          "card card-border group flex flex-row items-center bg-base-100 text-left transition-colors hover:bg-base-300/60",
-          collapsed ? "mx-auto size-12 justify-center p-0" : "w-full gap-3 p-2.5",
-        )}
-        onClick={() => onNavigate("settings")}
-        title={
-          collapsed
-            ? `${signedInName || playerName} · ${t("打开启动器设置")}`
-            : signedInName
-              ? t("已登录正版账户 {name} · 打开启动器设置", { name: signedInName })
-              : t("打开启动器设置")
-        }
-      >
-        <div
-          className={cn(
-            "overflow-hidden border border-base-300 bg-base-200",
-            collapsed ? "rounded-box" : "rounded-field",
-          )}
-        >
-          <Avatar
-            name={effectiveName}
-            size={collapsed ? 40 : 38}
-            skinType={effectiveSkinType}
-            customSkinPath={customSkinPath}
-            mojangSkinName={effectiveMojangName}
-            skinUrl={skinUrl}
-          />
-        </div>
-        {!collapsed ? (
-          <>
-            <span className="min-w-0 flex-1">
-              <span className="flex items-center gap-1.5">
-                <span className="truncate text-[13px] font-medium">
-                  {signedInName || playerName}
-                </span>
-                <Badge
-                  variant={signedInName ? "default" : "outline"}
-                  className="badge-xs shrink-0 font-normal"
-                >
-                  {signedInName ? t("正版") : t("离线")}
-                </Badge>
-              </span>
-            </span>
-            <Settings2 className="size-3.5 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100" />
-          </>
-        ) : null}
-      </button>
-
-      {!collapsed ? (
-        <p className="mb-1.5 mt-6 px-3 text-[11px] font-medium text-base-content/65">
-          {t("导航")}
-        </p>
-      ) : (
-        <div className="divider my-3 h-px" />
-      )}
-      <nav aria-label={t("主导航")}>
-        <ul className={cn("menu menu-sm w-full gap-1 p-0", collapsed && "items-center")}>
+    <>
+      <aside data-expanded={!collapsed} className={cn(
+        "cerl-rail flex min-h-0 flex-col gap-3 overflow-hidden bg-base-200 py-3 motion-safe:transition-[width] duration-200",
+        collapsed ? "w-16 px-2" : "w-56",
+      )}>
+        <Button variant="ghost" size="icon" className={cn("shrink-0", collapsed ? "self-center" : "ml-4")} onClick={onToggleCollapsed}
+          aria-expanded={!collapsed} aria-label={toggleLabel} title={toggleLabel}>
+          {collapsed ? <PanelLeftOpen /> : <PanelLeftClose />}
+        </Button>
+        <nav className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden" aria-label={t("主导航")}>
+          <ul className={cn("flex flex-col gap-1 py-1", !collapsed && "px-3")}>
           {NAV_ITEMS.filter(
             (item) => item.id !== "extensions" || extensionsEnabled,
           ).map((item) => {
@@ -283,15 +231,15 @@ export function Sidebar({
             const showCount = item.id === "version-select" && installedCount > 0;
             const showDownloading = item.id === "download" && Boolean(installingVersion);
             return (
-              <li key={item.id} className={collapsed ? "w-12" : "w-full"}>
+              <li key={item.id} className="shrink-0">
                 <button
                   type="button"
                   className={cn(
-                    "relative flex items-center text-[13px]",
+                    "relative flex items-center",
                     collapsed
-                      ? "size-12 justify-center p-0"
-                      : "h-9 gap-2.5 px-3",
-                    active && "menu-active font-medium",
+                      ? "mx-auto h-12 w-full justify-center p-0"
+                      : "h-14 w-full gap-3 px-4 whitespace-nowrap",
+                    active && "font-semibold",
                   )}
                   onClick={() => onNavigate(item.id)}
                   onPointerEnter={() => onPrefetch?.(item.id)}
@@ -306,13 +254,13 @@ export function Sidebar({
                 >
                   <Icon
                     className={cn(
-                      "size-4 shrink-0",
+                      "size-5 shrink-0",
                       showDownloading && !active && "text-warning",
                     )}
                   />
                   {!collapsed ? (
                     <>
-                      <span className="flex-1 text-left">{t(item.label)}</span>
+                      <span className="flex-1 truncate text-left">{t(item.label)}</span>
                       {showCount ? (
                         <Badge
                           variant={active ? "secondary" : "outline"}
@@ -343,91 +291,42 @@ export function Sidebar({
               </li>
             );
           })}
-        </ul>
-      </nav>
-
-      <div className="flex-1" />
-
-      {collapsed ? (
-        <div
-          className="card card-border mx-auto flex size-12 flex-col items-center justify-center gap-1 bg-base-100"
-          title={javaDetail ? `${javaLabel} — ${javaDetail}` : javaLabel}
-        >
-          <Coffee className="size-4 text-warning" />
-          <StatusDot
-            tone={javaMajor ? "online" : javaDetecting ? "pending" : "warn"}
+          </ul>
+        </nav>
+        <Separator />
+        <button type="button" onClick={() => onNavigate("settings")}
+          title={effectiveName + " · " + t("打开启动器设置")}
+          aria-label={effectiveName + " · " + t("打开启动器设置")}
+          className={cn("flex shrink-0 items-center gap-2 rounded-[var(--md-sys-shape-corner-small)] bg-base-100 p-1 hover:bg-base-300", collapsed ? "self-center" : "mx-3")}>
+          <span className="shrink-0 overflow-hidden rounded-md">
+          <Avatar
+            name={effectiveName}
+            size={32}
+            skinType={effectiveSkinType}
+            customSkinPath={customSkinPath}
+            mojangSkinName={effectiveMojangName}
+            skinUrl={skinUrl}
           />
-        </div>
-      ) : (
-        <div className="card card-border bg-base-100 p-3">
-          <div className="flex items-center gap-2 text-[11px] font-medium text-base-content">
-            <Coffee className="size-3.5 text-warning" />
-            {javaLabel}
-            <StatusDot
-              tone={javaMajor ? "online" : javaDetecting ? "pending" : "warn"}
-              className="ml-auto"
-            />
-          </div>
-          {javaDetail ? (
-            <p
-              className="mt-1.5 line-clamp-2 text-[10px] leading-4 text-base-content/65"
-              title={javaPath || undefined}
-            >
-              {javaDetail}
-            </p>
-          ) : null}
-        </div>
-      )}
-
-      <button
-        type="button"
-        className={cn(
-          "btn btn-ghost btn-xs mt-2 text-[11px] font-normal text-base-content/70",
-          collapsed
-            ? "mx-auto size-12 justify-center p-0"
-            : "h-8 justify-start gap-2 px-2.5",
-        )}
-        onClick={onToggleCollapsed}
-        aria-label={toggleLabel}
-        title={toggleLabel}
-      >
-        {collapsed ? (
-          <PanelLeftOpen className="size-3.5" />
-        ) : (
-          <PanelLeftClose className="size-3.5" />
-        )}
-        {!collapsed ? <span>{toggleLabel}</span> : null}
-      </button>
-
-      <div
-        className={cn(
-          "mt-2 flex items-center gap-2 text-[10px] text-base-content/65",
-          collapsed ? "justify-center" : "min-w-0 px-1",
-        )}
-        title={
-          collapsed
-            ? `Open-source-Minecraft-launcher ${launcherVersion} · ${runtimeStatus === "running" ? t("运行中") : t("空闲")}`
-            : undefined
-        }
-      >
-        <img src="/logo.png" alt="" className="size-3.5 shrink-0 rounded-[2px] object-contain" />
-        {!collapsed ? (
-          <>
-            {/* 版本号必须单行省略：允许换行时会按字符折断，把右侧的
-                运行状态挤成一字一行的竖排（“空/闲”），看起来像文字没显示。 */}
-            <span
-              className="min-w-0 truncate font-mono"
-              title={`Open-source-Minecraft-launcher ${launcherVersion}`}
-            >
-              Open-source-Minecraft-launcher {launcherVersion}
+          </span>
+          {!collapsed && (
+            <span className="flex min-w-0 flex-1 items-center justify-between gap-2 pr-2">
+              <span className="max-w-28 truncate text-sm">{effectiveName}</span>
+              <Badge variant={signedInName ? "default" : "outline"} className="badge-xs">
+                {signedInName ? t("正版") : t("离线")}
+              </Badge>
             </span>
-            <span className="ml-auto flex shrink-0 items-center gap-1.5 whitespace-nowrap">
-              <StatusDot tone={runtimeStatus === "running" ? "live" : "muted"} />
-              {runtimeStatus === "running" ? t("运行中") : t("空闲")}
-            </span>
-          </>
-        ) : null}
-      </div>
-    </aside>
+          )}
+        </button>
+      </aside>
+      <footer className="col-span-full row-start-2 flex h-7 shrink-0 items-center gap-2 bg-base-200 px-5 text-[11px] text-base-content/70">
+        <Coffee className="size-3.5" />
+        <span title={javaPath || javaDetail}>{javaLabel}</span>
+        <StatusDot tone={javaMajor ? "online" : javaDetecting ? "pending" : "warn"} />
+        {javaDetail && <span className="truncate">{javaDetail}</span>}
+        <span className="ml-auto truncate font-mono">OSML {launcherVersion}</span>
+        <StatusDot tone={runtimeStatus === "running" ? "live" : "muted"} />
+        {runtimeStatus === "running" ? t("运行中") : t("空闲")}
+      </footer>
+    </>
   );
 }

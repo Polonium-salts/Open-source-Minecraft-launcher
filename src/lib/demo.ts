@@ -160,7 +160,7 @@ export function demoSystemInfo(): SystemInfo {
     arch: "x86_64",
     javaInstalls: javaInstalls.map((java) => ({ ...java })),
     gameRunning,
-    launcherVersion: "index 0.2.1",
+    launcherVersion: "index 0.2.2",
   };
 }
 
@@ -733,7 +733,7 @@ export function demoStopGame(): void {
   }, 300);
 }
 
-const DEMO_MODS: ContentHit[] = [
+export const DEMO_MODS: ContentHit[] = [
   {
     projectId: "AANobbMI",
     slug: "sodium",
@@ -1167,6 +1167,9 @@ export async function demoGetContentVersions(
     {
       id: `${projectId}-v1`,
       name: `[${gv}] 推荐正式发布版`,
+      dependencies: projectId === "YL57xq9U"
+        ? [{ project_id: "AANobbMI", version_id: null, dependency_type: "required" }]
+        : [],
       versionNumber: "2.1.0",
       gameVersions: [gv, "1.21.1", "1.21"],
       loaders: [loader && loader !== "all" ? loader : "fabric", "forge"],

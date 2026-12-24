@@ -2,7 +2,7 @@
 
 // OTA update channel. Update packages are published as GitHub Release assets,
 // so the app never needs a separate update server.
-const UPDATE_REPOSITORY = 'Cerlesse-studio/Open-source-Minecraft-launcher';
+const UPDATE_REPOSITORY = require('../package.json').updateRepository || 'Cerlesse-studio/Open-source-Minecraft-launcher';
 const RELEASES_URL = `https://github.com/${UPDATE_REPOSITORY}/releases`;
 const LATEST_RELEASE_URL = `https://api.github.com/repos/${UPDATE_REPOSITORY}/releases/latest`;
 
@@ -270,61 +270,15 @@ function assertReleaseAsset(asset) {
   return { name, url: url.toString(), size: Number(asset.size) || 0 };
 }
 
-async function downloadUpdate(asset, onProgress, force = false) {
+async function downloadUpdate(asset, onProgress, force = false, transfer) {
   if (activeDownload) throw new Error('已有更新正在下载，请稍候。');
-  activeDownload = performDownload(asset, onProgress, force).finally(() => {
+  activeDownload = performDownload(asset, onProgress, force, transfer).finally(() => {
     activeDownload = null;
   });
   return activeDownload;
 }
 
-/**
- * Electron's `net` stack can stall on GitHub's cross-origin release-asset
- * redirect in some builds. Downloads use Node's HTTPS client instead; the
- * release host is fixed and public, so no session cookies are needed.
- */
-function openDownloadResponse(url, redirects = 0) {
-  const https = require('node:https');
-  return new Promise((resolve, reject) => {
-    const request = https.get(
-      url,
-      {
-        headers: {
-          'User-Agent': 'Open-source-Minecraft-launcher-Updater',
-          Accept: 'application/octet-stream',
-        },
-      },
-      (response) => {
-        const status = response.statusCode || 0;
-        if (status >= 300 && status < 400 && response.headers.location) {
-          response.resume();
-          if (redirects >= 8) {
-            reject(new Error('更新包下载重定向次数过多。'));
-            return;
-          }
-          const next = new URL(response.headers.location, url).toString();
-          resolve(openDownloadResponse(next, redirects + 1));
-          return;
-        }
-        if (status < 200 || status >= 300) {
-          response.resume();
-          reject(new Error(`更新包下载失败（HTTP ${status}）。`));
-          return;
-        }
-        response.setTimeout(60000, () => {
-          response.destroy(new Error('更新包下载超时。'));
-        });
-        resolve(response);
-      },
-    );
-    request.setTimeout(30000, () => {
-      request.destroy(new Error('连接 GitHub 超时。'));
-    });
-    request.on('error', reject);
-  });
-}
-
-async function performDownload(asset, onProgress, force = false) {
+async function performDownload(asset, onProgress, force, transfer) {
   const fs = require('node:fs');
   const path = require('node:path');
   const valid = assertReleaseAsset(asset);
@@ -332,8 +286,6 @@ async function performDownload(asset, onProgress, force = false) {
   await fs.promises.mkdir(directory, { recursive: true });
   const fileName = safeFileName(valid.name);
   const finalPath = path.join(directory, fileName);
-  const partialPath = `${finalPath}.part`;
-
   try {
     const existing = await fs.promises.stat(finalPath);
     if (!force && (!valid.size || existing.size === valid.size)) {
@@ -345,101 +297,14 @@ async function performDownload(asset, onProgress, force = false) {
       });
       return { path: finalPath, bytes: existing.size, fileName };
     }
-    await fs.promises.rm(finalPath, { force: true });
+    // Keep the last complete package until the core commits its replacement.
   } catch {
     // Download below.
   }
 
-  return new Promise((resolve, reject) => {
-    let received = 0;
-    let lastReport = 0;
-    let settled = false;
-    const file = fs.createWriteStream(partialPath);
-
-    const cleanup = async (error) => {
-      if (settled) return;
-      settled = true;
-      file.destroy();
-      await fs.promises.rm(partialPath, { force: true }).catch(() => undefined);
-      reject(error);
-    };
-
-    const report = (force = false) => {
-      const now = Date.now();
-      if (!force && now - lastReport < 120) return;
-      lastReport = now;
-      const total = valid.size || 0;
-      onProgress?.({
-        received,
-        total,
-        percent: total > 0 ? Math.min(100, Math.round((received / total) * 100)) : 0,
-        fileName,
-      });
-    };
-
-    file.on('error', (error) => {
-      void cleanup(new Error(`无法保存更新包：${error.message}`));
-    });
-
-    const start = async () => {
-      let response;
-      try {
-        response = await openDownloadResponse(valid.url);
-      } catch (error) {
-        void cleanup(error instanceof Error ? error : new Error(String(error)));
-        return;
-      }
-      if (settled) {
-        response.destroy();
-        return;
-      }
-
-      const headerSize = Number(response.headers['content-length']);
-      const total = Number.isFinite(headerSize) && headerSize > 0 ? headerSize : valid.size;
-      if (total > 0) valid.size = total;
-      report(true);
-
-      response.on('data', (chunk) => {
-        received += chunk.length;
-        report();
-      });
-      response.on('error', (error) => {
-        void cleanup(new Error(`更新包下载中断：${error.message}`));
-      });
-      response.on('aborted', () => {
-        void cleanup(new Error('更新包下载被中断。'));
-      });
-      response.pipe(file);
-
-      file.on('finish', () => {
-        if (settled) return;
-        if (valid.size > 0 && received !== valid.size) {
-          void cleanup(
-            new Error(`更新包大小校验失败（期望 ${valid.size} 字节，实际 ${received} 字节）。`),
-          );
-          return;
-        }
-        settled = true;
-        fs.promises
-          .rename(partialPath, finalPath)
-          .then(() => {
-            onProgress?.({
-              received,
-              total: valid.size || received,
-              percent: 100,
-              fileName,
-            });
-            resolve({ path: finalPath, bytes: received, fileName });
-          })
-          .catch((error) => {
-            settled = false;
-            void cleanup(error);
-          });
-      });
-    };
-
-    void start();
-  });
+  const bytes = await transfer({ url: valid.url, dest: finalPath, size: valid.size, fileName });
+  onProgress?.({ received: bytes, total: bytes, percent: 100, fileName });
+  return { path: finalPath, bytes, fileName };
 }
 
 function spawnDetached(command, args, options = {}) {

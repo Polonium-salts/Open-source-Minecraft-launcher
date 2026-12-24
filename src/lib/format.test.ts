@@ -33,3 +33,10 @@ test("toJsdelivrUrl leaves non-github URLs untouched", () => {
   assert.equal(toJsdelivrUrl(null), "");
   assert.equal(toJsdelivrUrl(undefined), "");
 });
+
+test("joining directory fragments preserves UNC shares, drive and POSIX roots", async () => {
+  const { joinPath } = await import("./format.ts");
+  assert.equal(joinPath("\\\\server\\volume\\", "shared/assets"), "\\\\server\\volume\\shared\\assets");
+  assert.equal(joinPath("D:\\", "游戏 数据", "/versions"), "D:\\游戏 数据\\versions");
+  assert.equal(joinPath("/", "home", "user", "shared\\assets"), "/home/user/shared/assets");
+});

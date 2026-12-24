@@ -72,7 +72,7 @@ impl NetFile {
             local_name,
             sources: super::source::sources_for(urls),
             state: NetState::WaitingToCheck,
-            file_size: -2,
+            file_size: checker.actual_size.map_or(-2, |size| size as i64),
             download_done: 0,
             checker,
         }
@@ -127,6 +127,10 @@ impl NetFile {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LoaderTaskView {
+    pub id: u64,
+    pub done_bytes: u64,
+    pub total_bytes: u64,
+    pub verifying: bool,
     pub name: String,
     pub state: LoadState,
     pub progress: f64,
@@ -138,6 +142,10 @@ pub struct LoaderTaskView {
 impl LoaderTaskView {
     pub fn new(name: impl Into<String>, state: LoadState, progress: f64) -> Self {
         Self {
+            id: 0,
+            done_bytes: 0,
+            total_bytes: 0,
+            verifying: false,
             name: name.into(),
             state,
             progress,
@@ -187,18 +195,31 @@ pub struct DownloadTask {
 }
 
 impl DownloadTask {
+    pub fn clear_error(&self) {
+        *self.error_report.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
     /// 状态转移（仅前进；详见 `NetState` 的阶段语义）。
     pub fn set_state(&self, state: NetState) {
-        self.file.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).state = state;
+        self.file
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .state = state;
     }
 
     /// 字节记账，按 100 ms 节流（与 PCL2 `NetManagerClass` 的统计刷新一致）。
     /// 返回 true 表示这次更新真正写入了（调用方可据此推进其他展示）。
     pub fn record_progress(&self, done: u64, file_size: Option<i64>) -> bool {
-        let mut file = self.file.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut file = self
+            .file
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let now = Instant::now();
-        let mut last = self.last_tick.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if now.duration_since(*last) < Duration::from_millis(100) {
+        let mut last = self
+            .last_tick
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if file_size != Some(done as i64) && now.duration_since(*last) < Duration::from_millis(75) {
             return false;
         }
         *last = now;
@@ -210,12 +231,18 @@ impl DownloadTask {
     }
 
     pub fn record_error_report(&self, report: String) {
-        *self.error_report.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(report);
+        *self
+            .error_report
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(report);
     }
 
     /// PCL2 `LoaderTask` 视图快照。
     pub fn view(&self) -> LoaderTaskView {
-        let file = self.file.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let file = self
+            .file
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let state = if file.state == NetState::Finished {
             LoadState::Finished
         } else if file.state == NetState::Canceled {
@@ -241,6 +268,10 @@ impl DownloadTask {
             None
         };
         LoaderTaskView {
+            id: self.id,
+            done_bytes: file.download_done,
+            total_bytes: file.file_size.max(0) as u64,
+            verifying: file.state == NetState::Merging,
             name: file.local_name.clone(),
             state,
             progress: file.progress(),
@@ -274,12 +305,32 @@ pub fn register(file: NetFile) -> Arc<DownloadTask> {
     task
 }
 
-/// 任务结束（成功或失败）后从注册表移除。
+// Small downloads often finish between two UI samples. Keep only a short,
+// bounded list of names and counters, never URLs or detailed source errors.
+static RECENT: Mutex<std::collections::VecDeque<(Instant, LoaderTaskView)>> =
+    Mutex::new(std::collections::VecDeque::new());
+
 pub fn unregister(id: u64) {
-    registry()
+    let task = registry()
         .write()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .unwrap_or_else(|e| e.into_inner())
         .remove(&id);
+    if let Some(task) = task {
+        let mut view = task.view();
+        view.error = None;
+        if view.state == LoadState::Loading {
+            view.state = LoadState::Canceled;
+        }
+        let mut recent = RECENT.lock().unwrap_or_else(|e| e.into_inner());
+        recent.push_front((Instant::now(), view));
+        recent.truncate(16);
+    }
+}
+
+pub fn recent_task_views() -> Vec<LoaderTaskView> {
+    let mut recent = RECENT.lock().unwrap_or_else(|e| e.into_inner());
+    recent.retain(|(when, _)| when.elapsed() < Duration::from_secs(8));
+    recent.iter().map(|(_, view)| view.clone()).collect()
 }
 
 /// 当前活跃任务的视图快照（按注册顺序）。
@@ -353,10 +404,8 @@ mod tests {
 
     #[test]
     fn failure_message_lists_every_source() {
-        let mut sources = super::super::source::sources_for(vec![
-            "https://a".into(),
-            "https://b".into(),
-        ]);
+        let mut sources =
+            super::super::source::sources_for(vec!["https://a".into(), "https://b".into()]);
         sources[0].mark_failed("HTTP 404");
         sources[1].mark_failed("超时");
         let message = format_download_failure(Path::new("mods/a.jar"), &sources);
@@ -374,7 +423,11 @@ mod tests {
             super::super::verify::FileChecker::default(),
         );
         let task = register(file);
-        assert!(active_task_views().iter().any(|view| view.name == "sodium.jar"));
+        assert!(
+            active_task_views()
+                .iter()
+                .any(|view| view.name == "sodium.jar")
+        );
 
         // 状态机推进：WaitingToCheck → Downloading，进度按 100ms 节流。
         task.set_state(NetState::Downloading);
@@ -399,6 +452,10 @@ mod tests {
         assert_eq!(view.error.as_deref(), Some("文件下载失败：mods/sodium.jar"));
 
         unregister(task.id);
-        assert!(!active_task_views().iter().any(|view| view.name == "sodium.jar"));
+        assert!(
+            !active_task_views()
+                .iter()
+                .any(|view| view.name == "sodium.jar")
+        );
     }
 }

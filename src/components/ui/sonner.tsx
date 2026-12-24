@@ -40,8 +40,8 @@ const Toaster = ({ theme, ...props }: ToasterProps) => {
       }}
       style={
         {
-          "--normal-bg": "var(--color-base-200)",
-          "--normal-text": "var(--color-base-content)",
+          "--normal-bg": "var(--popover)",
+          "--normal-text": "var(--foreground)",
           "--normal-border": "var(--border-color)",
           "--border-radius": "var(--radius-box, 0.5rem)",
         } as CSSProperties

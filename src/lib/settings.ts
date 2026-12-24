@@ -76,6 +76,7 @@ export const defaultSettings: LauncherSettings = {
   autoSelectVersion: true,
   customThemeColor: "",
   themeMode: "dark",
+  colorScheme: "baseline",
   backgroundType: "default",
   customBackgroundPath: "",
   backgroundBlur: 0,
@@ -94,7 +95,9 @@ export const defaultSettings: LauncherSettings = {
   letterSpacing: "normal",
   statusText: "",
   launchButtonText: "",
-  enableExtensions: false,
+  // Extension system is always on: the Developer toggle was removed so this
+  // stays a constant. Persisted `enableExtensions` values are ignored on load.
+  enableExtensions: true,
   enableDevTools: false,
   showBackendConsole: false,
   easyTierRelayMode: "auto",
@@ -235,7 +238,8 @@ export function loadSettings(): LauncherSettings {
         typeof parsed.launchButtonText === "string"
           ? parsed.launchButtonText.slice(0, 20)
           : "",
-      enableExtensions: parsed.enableExtensions === true,
+      // Always on, independent of what an older build persisted.
+      enableExtensions: true,
       enableDevTools: parsed.enableDevTools === true,
       showBackendConsole: parsed.showBackendConsole === true,
       easyTierRelayMode: parsed.easyTierRelayMode === "manual" ? "manual" : "auto",
@@ -248,9 +252,6 @@ export function loadSettings(): LauncherSettings {
     return { ...defaultSettings };
   }
 }
-
-let saveTimer: ReturnType<typeof setTimeout> | null = null;
-const SETTINGS_DEBOUNCE_MS = 500;
 
 function toDiskPayload(settings: LauncherSettings): Record<string, unknown> {
   return {
@@ -270,16 +271,11 @@ export function saveSettings(settings: LauncherSettings): void {
     // Settings are non-critical; the launcher still works with defaults.
   }
 
-  if (!isDesktop) return;
-  if (saveTimer !== null) {
-    clearTimeout(saveTimer);
+  // SettingsService already debounces edits. A flush on exit must start IPC immediately.
+  if (isDesktop) {
+    void invoke("save_launcher_settings", { settings: toDiskPayload(settings) })
+      .catch(error => console.error("启动器设置保存失败", error));
   }
-  saveTimer = setTimeout(() => {
-    saveTimer = null;
-    void invoke("save_launcher_settings", {
-      settings: toDiskPayload(settings),
-    }).catch(() => {});
-  }, SETTINGS_DEBOUNCE_MS);
 }
 
 /** Hydrates settings from `launcher-data/config/settings.json` on startup. */

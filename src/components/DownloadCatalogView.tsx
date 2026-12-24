@@ -1,3 +1,4 @@
+import { useCordis } from "../core/react";
 import { memo, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
@@ -38,13 +39,9 @@ import {
 } from "../lib/format";
 import {
   autoFixBedrockBootDependencies,
-  deleteBedrockVersion,
-  deleteVersion,
   getBedrockStatus,
   getBedrockVersions,
   getBetacraftManifest,
-  installBedrockVersion,
-  launchBedrock,
   queryVersionCatalog,
 } from "../lib/backend";
 import {
@@ -369,6 +366,7 @@ export function DownloadCatalogView({
   onInstallBedrock,
   onNotify,
 }: DownloadCatalogViewProps) {
+  const ctx = useCordis();
   const [activeCategory, setActiveCategory] = useState<CatalogCategory>("versions");
   const activeProjectType = getResourceCategory(activeCategory).projectType;
   const [filter, setFilter] = useState<Filter>("all");
@@ -489,7 +487,7 @@ export function DownloadCatalogView({
     }
     setInstallingBedrockId(ver.id);
     try {
-      const res = await installBedrockVersion(ver.id, ver.downloadUrl, gameRoot, installSource, downloadThreads);
+      const res = await ctx.downloads.installBedrockVersion(ver.id, ver.downloadUrl, gameRoot, installSource, downloadThreads);
       onNotify("success", `基岩版 ${ver.version} 安装成功`, res);
       await loadBedrock();
     } catch (e) {
@@ -501,7 +499,7 @@ export function DownloadCatalogView({
 
   const handleLaunchBedrockInstance = async (versionId?: string) => {
     try {
-      const res = await launchBedrock(versionId, gameRoot);
+      const res = await ctx.game.launchBedrock(versionId, gameRoot);
       onNotify("success", "已唤起 Minecraft 基岩版", res);
     } catch (e) {
       onNotify("error", "启动基岩版失败", String(e));
@@ -955,7 +953,7 @@ export function DownloadCatalogView({
               </div>
               <Progress
                 value={bannerPercent}
-                className="h-1.5 rounded-sm bg-primary/15 [&_[data-slot=progress-indicator]]:rounded-sm"
+                className="h-1.5 rounded-sm bg-primary/15"
               />
               <div className="flex items-center justify-between font-mono text-[10px] text-muted-foreground">
                 <span className="truncate">{installProgress.detail}</span>
@@ -1014,7 +1012,7 @@ export function DownloadCatalogView({
                       aria-pressed={active}
                       className={cn(
                         "flex h-8 items-center gap-2 rounded-md px-2.5 text-[11.5px] text-muted-foreground transition-colors hover:bg-muted/40 hover:text-foreground",
-                        active && "bg-accent/70 text-foreground",
+                        active && "bg-accent text-accent-foreground",
                       )}
                     >
                       {item.imageSrc ? (
@@ -1809,9 +1807,9 @@ export function DownloadCatalogView({
                   await onDeleteVersion(deletingItem.id, deletingItem.edition);
                 } else {
                   if (deletingItem.edition === "java") {
-                    await deleteVersion(gameRoot, deletingItem.id);
+                    await ctx.versions.remove(gameRoot, deletingItem.id, "java");
                   } else {
-                    await deleteBedrockVersion(deletingItem.id, gameRoot);
+                    await ctx.versions.remove(gameRoot, deletingItem.id, "bedrock");
                   }
                   onNotify("success", "删除成功", `已成功删除版本 ${deletingItem.name}`);
                 }

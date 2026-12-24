@@ -84,6 +84,23 @@ async fn dispatch(app: AppHandle, command: &str, args: Value) -> Result<Value, S
             let bytes_per_second: Option<u64> = argument(&args, "bytesPerSecond")?;
             to_value(crate::set_download_speed_limit(bytes_per_second))
         }
+        "transfer_release_asset" => {
+            let url: String = argument(&args, "url")?;
+            let dest: PathBuf = argument(&args, "dest")?;
+            let size: u64 = argument(&args, "size")?;
+            let name: String = argument(&args, "fileName")?;
+            let mut report = |received: u64, total: u64, _: u64| {
+                let percent = (received.saturating_mul(100).checked_div(total).unwrap_or(0)).min(99);
+                let _ = app.emit("update:progress", json!({
+                    "received": received, "total": total, "percent": percent, "fileName": name
+                }));
+            };
+            let request = crate::download::DownloadRequest::new(&url, dest)
+                .sources(vec![url.clone()])
+                .size((size > 0).then_some(size))
+                .on_progress(&mut report);
+            to_value(crate::download::download(request).await.map_err(|err| err.to_string())?)
+        }
         "get_download_stats" => to_value(crate::get_download_stats()),
         "probe_download_sources" => {
             to_value(crate::probe_download_sources(argument(&args, "customUrl")?).await)
@@ -127,6 +144,18 @@ async fn dispatch(app: AppHandle, command: &str, args: Value) -> Result<Value, S
             )
             .await?,
         ),
+        "get_pinned_version" => to_value(crate::content::pinned_version(
+            argument(&args, "projectId")?, argument(&args, "versionId")?,
+        ).await?),
+        "resolve_game_dir" => {
+            let root: String = argument(&args, "root")?;
+            let id: String = argument(&args, "versionId")?;
+            let isolation: Option<String> = argument(&args, "isolation")?;
+            crate::minecraft::safe_version_id(&id)?;
+            to_value(crate::minecraft::resolve_java_game_dir(
+                std::path::Path::new(&root), &id, isolation.as_deref(),
+            ))
+        }
         "get_content_versions" => to_value(
             crate::get_content_versions(
                 argument(&args, "projectIdOrSlug")?,
@@ -332,11 +361,13 @@ async fn dispatch(app: AppHandle, command: &str, args: Value) -> Result<Value, S
             argument(&args, "root")?,
         )?),
         "get_java_mods" => to_value(crate::get_java_mods(
+            argument(&args, "isolation")?,
             app.clone(),
             argument(&args, "versionId")?,
             argument(&args, "root")?,
         )?),
         "toggle_java_mod" => to_value(crate::toggle_java_mod(
+            argument(&args, "isolation")?,
             app.clone(),
             argument(&args, "versionId")?,
             argument(&args, "fileName")?,
@@ -344,12 +375,14 @@ async fn dispatch(app: AppHandle, command: &str, args: Value) -> Result<Value, S
             argument(&args, "root")?,
         )?),
         "delete_java_mod" => to_value(crate::delete_java_mod(
+            argument(&args, "isolation")?,
             app.clone(),
             argument(&args, "versionId")?,
             argument(&args, "fileName")?,
             argument(&args, "root")?,
         )?),
         "install_java_mod_file" => to_value(crate::install_java_mod_file(
+            argument(&args, "isolation")?,
             app.clone(),
             argument(&args, "versionId")?,
             argument(&args, "filePath")?,

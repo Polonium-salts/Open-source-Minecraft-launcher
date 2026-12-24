@@ -64,6 +64,16 @@ fn now_secs() -> u64 {
         .as_secs()
 }
 
+fn guard_archive_location(dest: &Path, source: &Path) -> Result<(), String> {
+    let parent = dest.parent().ok_or("请指定备份目录")?;
+    let parent = parent.canonicalize().map_err(|e| e.to_string())?;
+    let source = source.canonicalize().map_err(|e| e.to_string())?;
+    if parent.starts_with(source) {
+        return Err("请将备份保存到数据目录之外".into());
+    }
+    Ok(())
+}
+
 fn add_dir_to_zip(
     zip: &mut ZipWriter<File>,
     src_dir: &Path,
@@ -80,11 +90,15 @@ fn add_dir_to_zip(
     while let Some((dir, rel_prefix, is_top)) = stack.pop() {
         let read_dir = fs::read_dir(&dir)
             .map_err(|e| format!("读取目录 {} 失败: {e}", dir.display()))?;
-        for entry in read_dir.flatten() {
+        for entry in read_dir {
+            let entry = entry.map_err(|e| e.to_string())?;
             let path = entry.path();
             let name = entry.file_name().to_string_lossy().to_string();
             if is_top && exclude_top_dirs.iter().any(|ex| *ex == name) {
                 continue;
+            }
+            if entry.file_type().map_err(|e| e.to_string())?.is_symlink() {
+                return Err(format!("备份遇到符号链接，请单独处理 {}", path.display()));
             }
             let archive_rel = if rel_prefix.is_empty() {
                 name.clone()
@@ -94,7 +108,7 @@ fn add_dir_to_zip(
             if path.is_dir() {
                 stack.push((path, archive_rel, false));
             } else if path.is_file() {
-                zip.start_file(&archive_rel, options)
+                zip.start_file(&archive_rel, options.large_file(path.metadata().map_err(|e| e.to_string())?.len() >= u32::MAX as u64))
                     .map_err(|e| format!("写入压缩包条目 {archive_rel} 失败: {e}"))?;
                 let mut f = File::open(&path)
                     .map_err(|e| format!("打开文件 {} 失败: {e}", path.display()))?;
@@ -126,7 +140,8 @@ impl BackupService {
         if let Some(parent) = dest_zip.parent() {
             fs::create_dir_all(parent).map_err(|e| format!("创建目标目录失败: {e}"))?;
         }
-        let file = File::create(dest_zip)
+        guard_archive_location(dest_zip, paths.launcher_data())?;
+        let file = File::create_new(dest_zip)
             .map_err(|e| format!("创建备份文件 {} 失败: {e}", dest_zip.display()))?;
         let mut zip = ZipWriter::new(file);
         let mut entries = Vec::new();
@@ -216,7 +231,9 @@ impl BackupService {
         if let Some(parent) = dest_zip.parent() {
             fs::create_dir_all(parent).map_err(|e| format!("创建目标目录失败: {e}"))?;
         }
-        let file = File::create(dest_zip)
+        guard_archive_location(dest_zip, paths.launcher_data())?;
+        guard_archive_location(dest_zip, game_root)?;
+        let file = File::create_new(dest_zip)
             .map_err(|e| format!("创建备份文件 {} 失败: {e}", dest_zip.display()))?;
         let mut zip = ZipWriter::new(file);
         let mut entries = Vec::new();
@@ -227,18 +244,14 @@ impl BackupService {
             &["cache", "logs", "web", "crashes"],
             &mut entries,
         )?;
-        add_dir_to_zip(
-            &mut zip,
-            &paths.instances_dir(game_root),
-            "game-data/instances",
-            &[],
-            &mut entries,
-        )?;
         if include_shared {
+            // Preserve the exact layout, including legacy saves, mods and root-level files.
+            add_dir_to_zip(&mut zip, game_root, "game-data/root", &[], &mut entries)?;
+        } else {
             add_dir_to_zip(
                 &mut zip,
-                &paths.shared_dir(game_root),
-                "game-data/shared",
+                &paths.instances_dir(game_root),
+                "game-data/instances",
                 &[],
                 &mut entries,
             )?;
@@ -300,10 +313,13 @@ impl RestoreService {
                 .by_index(idx)
                 .map_err(|e| format!("读取备份条目失败: {e}"))?;
             let name = entry.name().replace('\\', "/");
-            if entry.is_dir() || name == "manifest.json" || name.contains("..") {
+            if entry.is_dir() || name == "manifest.json" {
                 continue;
             }
 
+            if name.split('/').any(|part| matches!(part, "" | "." | "..") || part.contains(':')) {
+                return Err(format!("无效的备份路径 {name}"));
+            }
             if name == "launcher-data/instances.json" {
                 let mut raw = String::new();
                 entry
@@ -315,6 +331,8 @@ impl RestoreService {
 
             let target: Option<PathBuf> = if let Some(rel) = name.strip_prefix("launcher-data/") {
                 Some(paths.launcher_data().join(to_native_path(rel)))
+            } else if let Some(rel) = name.strip_prefix("game-data/root/") {
+                Some(game_root.join(to_native_path(rel)))
             } else if let Some(rel) = name.strip_prefix("game-data/instances/") {
                 Some(paths.instances_dir(game_root).join(to_native_path(rel)))
             } else if let Some(rel) = name.strip_prefix("game-data/shared/") {
@@ -326,14 +344,31 @@ impl RestoreService {
             };
 
             if let Some(dest) = target {
+                for ancestor in dest.ancestors() {
+                    if ancestor == game_root || ancestor == paths.launcher_data() {
+                        break;
+                    }
+                    if ancestor.is_symlink() {
+                        return Err(format!("无法恢复到符号链接 {}", ancestor.display()));
+                    }
+                }
                 if let Some(parent) = dest.parent() {
                     fs::create_dir_all(parent)
                         .map_err(|e| format!("创建恢复目录 {} 失败: {e}", parent.display()))?;
                 }
-                let mut out = File::create(&dest)
-                    .map_err(|e| format!("写入恢复文件 {} 失败: {e}", dest.display()))?;
-                std::io::copy(&mut entry, &mut out)
-                    .map_err(|e| format!("解压恢复文件 {} 失败: {e}", dest.display()))?;
+                if dest == paths.settings_file() {
+                    // Never switch back to an absolute directory from another computer.
+                    let mut config: super::config::LauncherConfig =
+                        serde_json::from_reader(&mut entry).map_err(|e| e.to_string())?;
+                    config.game_data_root = normalize_upath(game_root);
+                    config.extra.insert("gameRoot".into(), serde_json::Value::String(config.game_data_root.clone()));
+                    ConfigStore::new(paths).save(config)?;
+                    restored_files += 1;
+                    continue;
+                }
+                super::atomic::replace_file(&dest, |out| {
+                    std::io::copy(&mut entry, out).map(|_| ())
+                })?;
                 restored_files += 1;
             }
         }
@@ -363,7 +398,7 @@ impl RestoreService {
 pub struct MigrationService;
 
 impl MigrationService {
-    /// Migrates `game-data/` to `new_root` (copy-then-delete for cross-disk safety),
+    /// Copy to an empty directory, keeping the original as a rollback point,
     /// and updates `settings.json`'s `gameDataRoot`.
     pub fn migrate_game_data(
         paths: &PathService,
@@ -377,24 +412,24 @@ impl MigrationService {
         if is_unsafe_system_dir(new_root) {
             return Err("禁止迁移到系统关键目录".to_string());
         }
-        if old_root == new_root {
-            return Err("目标目录与当前游戏数据目录相同".to_string());
+        if !old_root.is_absolute() || !new_root.is_absolute() || !old_root.is_dir()
+            || is_unsafe_system_dir(old_root) {
+            return Err("请选择有效的游戏数据目录".into());
         }
-        if new_root.starts_with(old_root) {
-            return Err("目标目录不能位于当前游戏数据目录内部".to_string());
+        let source = old_root.canonicalize().map_err(|e| e.to_string())?;
+        fs::create_dir_all(new_root).map_err(|e| e.to_string())?;
+        let target = new_root.canonicalize().map_err(|e| e.to_string())?;
+        let launcher = paths.launcher_data().canonicalize().map_err(|e| e.to_string())?;
+        if source.starts_with(&target) || target.starts_with(&source)
+            || target.starts_with(&launcher) || launcher.starts_with(&target)
+            || source.starts_with(&launcher) || launcher.starts_with(&source) {
+            return Err("源目录、目标目录与启动器数据目录不能相同或相互包含".into());
         }
-
-        paths.ensure_game_data_skeleton(new_root)?;
-        let copied_files = copy_dir_recursive(old_root, new_root)?;
-
-        // Update settings.json first before removing old files
-        let cfg_store = ConfigStore::new(paths);
-        cfg_store.set_game_data_root(&normalize_upath(new_root))?;
-
-        // Remove old directory contents safely
-        if old_root.is_dir() && !is_unsafe_system_dir(old_root) {
-            let _ = super::permissions::safe_remove_dir_all(old_root);
+        if target.read_dir().map_err(|e| e.to_string())?.next().is_some() {
+            return Err("请选择空文件夹，避免覆盖已有数据".into());
         }
+        let copied_files = copy_dir_recursive(&source, &target)?;
+        ConfigStore::new(paths).set_game_data_root(&normalize_upath(new_root))?;
 
         Ok(MigrationResult {
             old_root: normalize_upath(old_root),
@@ -488,7 +523,7 @@ impl InstanceExporter {
                 .by_index(idx)
                 .map_err(|e| format!("读取导入包条目失败: {e}"))?;
             let name = entry.name().replace('\\', "/");
-            if entry.is_dir() || name == "manifest.json" || name.contains("..") {
+            if entry.is_dir() || name == "manifest.json" {
                 continue;
             }
 
@@ -564,15 +599,26 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<usize, String> {
             .map_err(|e| format!("创建目录 {} 失败: {e}", cur_dst.display()))?;
         let entries = fs::read_dir(&cur_src)
             .map_err(|e| format!("读取目录 {} 失败: {e}", cur_src.display()))?;
-        for entry in entries.flatten() {
+        for entry in entries {
+            let entry = entry.map_err(|e| e.to_string())?;
             let sp = entry.path();
             let dp = cur_dst.join(entry.file_name());
-            if sp.is_dir() {
+            let kind = entry.file_type().map_err(|e| e.to_string())?;
+            if kind.is_dir() {
+                fs::create_dir(&dp).map_err(|e| format!("无法创建 {}: {e}", dp.display()))?;
                 stack.push((sp, dp));
-            } else if sp.is_file() {
-                fs::copy(&sp, &dp)
-                    .map_err(|e| format!("复制 {} -> {} 失败: {e}", sp.display(), dp.display()))?;
+            } else if kind.is_file() {
+                let mut input = File::open(&sp).map_err(|e| e.to_string())?;
+                let meta = input.metadata().map_err(|e| e.to_string())?;
+                let mut output = File::create_new(&dp).map_err(|e| format!("无法创建 {}: {e}", dp.display()))?;
+                let bytes = std::io::copy(&mut input, &mut output).map_err(|e| e.to_string())?;
+                if bytes != meta.len() || bytes != output.metadata().map_err(|e| e.to_string())?.len() {
+                    return Err(format!("复制大小不一致 {}", sp.display()));
+                }
+                output.set_permissions(meta.permissions()).map_err(|e| e.to_string())?;
                 count += 1;
+            } else {
+                return Err(format!("无法迁移符号链接或特殊文件 {}", sp.display()));
             }
         }
     }
@@ -583,6 +629,33 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<usize, String> {
 mod tests {
     use super::*;
     use crate::storage::instances::CreateInstanceRequest;
+
+    #[test]
+    fn legacy_migration_and_full_backup_keep_saves() {
+        let base = crate::storage::test_tmp_dir("legacy-move");
+        let old = base.join(".minecraft");
+        let new = base.join("游戏 数据");
+        let paths = PathService::with_roots(base.clone(), base.join("launcher-data"), old.clone());
+        paths.ensure_launcher_skeleton().unwrap();
+        fs::create_dir_all(old.join("saves")).unwrap();
+        fs::create_dir_all(old.join("versions")).unwrap();
+        fs::write(old.join("saves/world.dat"), b"world").unwrap();
+        assert!(MigrationService::migrate_game_data(&paths, &old, &old.join("sub"), false).is_err());
+        assert!(MigrationService::migrate_game_data(&paths, &old, &new, true).is_err());
+        MigrationService::migrate_game_data(&paths, &old, &new, false).unwrap();
+        assert!(old.join("saves/world.dat").exists());
+        assert!(!new.join("shared").exists());
+        assert!(MigrationService::migrate_game_data(&paths, &old, &new, false).is_err());
+        assert!(BackupService::backup_all(&paths, &new, &new.join("recursive.zip"), true).is_err());
+        let zip = base.join("full.zip");
+        BackupService::backup_all(&paths, &new, &zip, true).unwrap();
+        fs::remove_file(new.join("saves/world.dat")).unwrap();
+        let other = base.join("restored");
+        RestoreService::restore_backup(&paths, &other, &zip).unwrap();
+        assert_eq!(fs::read(other.join("saves/world.dat")).unwrap(), b"world");
+        assert_eq!(ConfigStore::new(&paths).load().unwrap().game_data_root, normalize_upath(&other));
+        let _ = fs::remove_dir_all(base);
+    }
 
     #[test]
     fn backup_and_restore_roundtrip() {

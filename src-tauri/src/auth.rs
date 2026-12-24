@@ -827,7 +827,7 @@ fn save_to_account_store(
     record: &AccountRecord,
 ) -> Result<(), String> {
     use crate::storage::accounts::{
-        AccountEntitlementsMeta, AccountMetadata, AccountStore, AccountTokens, KeychainAdapter,
+        AccountEntitlementsMeta, AccountMetadata, AccountStore, KeychainAdapter,
         OsKeychain,
     };
     let keychain = OsKeychain::new(data_dir);
@@ -849,12 +849,7 @@ fn save_to_account_store(
         created_at: record.saved_at,
         last_used_at: now_secs(),
     };
-    let tokens = AccountTokens {
-        access_token: record.minecraft.access_token.clone(),
-        refresh_token: record.refresh_token.clone(),
-        client_token: record.oauth_access_token.clone(),
-    };
-    store.save_account(meta, &tokens)
+    store.save_metadata(meta)
 }
 
 pub fn store_account(data_dir: &Path, record: &AccountRecord) -> Result<(), String> {

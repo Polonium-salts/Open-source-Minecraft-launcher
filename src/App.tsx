@@ -1,3 +1,4 @@
+import { installLabel, type InstallTask } from "./core/services/installQueue";
 import {
   Suspense,
   useCallback,
@@ -11,8 +12,7 @@ import {
 } from "react";
 import { LoaderCircle } from "lucide-react";
 import { getCategoryLabelForWireValue } from "./lib/resource-catalog";
-import { getCurrentWindow } from "@/lib/desktop";
-import { Sidebar, TitleBar } from "./components/Chrome";
+import { LauncherNavigation, TitleBar } from "./components/Chrome";
 import type { DownloadFileEvent } from "./components/DownloadsView";
 import { HomeView } from "./components/HomeView";
 import type { LogEntry } from "./components/Console";
@@ -136,33 +136,7 @@ function ViewLoading() {
   );
 }
 import { Toaster } from "./components/ui/sonner";
-import { useCordis, useLauncherSettings } from "./core/react";
-import {
-  cancelInstall,
-  checkVersionFiles,
-  configureDeveloperOptions,
-  deleteBedrockVersion,
-  deleteVersion,
-  detectJava,
-  getInstalledVersions,
-  getLittleSkinAccount,
-  getMsAccount,
-  getMultiplayerInstallState,
-  getSystemInfo,
-  getVersionManifest,
-  installBedrockVersion,
-  installEasytier,
-  installVersion,
-  isDesktop,
-  launchBedrock,
-  launchGame,
-  openFolderPath,
-  readSkinAsDataUrl,
-  setBedrockAccountMode,
-  setDownloadPreference,
-  setDownloadSpeedLimit,
-  stopGame,
-} from "./lib/backend";
+import { useCordis, useCordisEvent, useLauncherSettings, useSnapshot } from "./core/react";
 import { timeNow } from "./lib/format";
 import { useI18n } from "./lib/i18n";
 import {
@@ -174,101 +148,35 @@ import {
 import { isBedrockVersionId, pickAutoVersion } from "./lib/autoVersion";
 import type {
   AccountKind,
-  BackgroundDownloadTask,
   ContentDownloadProgress,
   BedrockVersionItem,
   DownloadHistoryRecord,
   GameEdition,
-  GameStateName,
   InstallProgress,
-  InstalledVersion,
-  JavaInstall,
   LauncherSettings,
-  LauncherVisibility,
-  LittleSkinAccount,
   LoaderSelection,
-  MsAccount,
   MultiplayerInstallState,
-  SystemInfo,
-  VersionManifest,
   VersionSummary,
   ViewId,
 } from "./lib/types";
 
-interface RuntimeView {
-  status: GameStateName;
-  detail?: string | null;
-  pid?: number | null;
-  versionId?: string | null;
-  windowVisible?: boolean | null;
-}
-
 const MAX_LOGS = 1500;
 const MAX_FILE_EVENTS = 600;
-const HISTORY_STORAGE_KEY = "cobble.download-history.v1";
-
-/** EasyTier 安装任务转换成下载管理器里的一条后台任务。 */
-function toBackgroundDownloadTask(
-  state: MultiplayerInstallState,
-): BackgroundDownloadTask | null {
-  if (!state.stage) return null;
-  const finished = state.stage === "done" || state.stage === "error" || state.stage === "paused";
-  if (!state.active && !finished) return null;
-  const status: BackgroundDownloadTask["status"] = state.active
-    ? "running"
-    : state.stage === "error"
-      ? "error"
-      : state.stage === "paused"
-        ? "paused"
-        : "done";
-  return {
-    ...state,
-    id: "easytier",
-    title: "EasyTier 内核",
-    status,
-  };
-}
-
-function loadDownloadHistory(): DownloadHistoryRecord[] {
-  try {
-    const raw = localStorage.getItem(HISTORY_STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as DownloadHistoryRecord[]).slice(0, 40) : [];
-  } catch {
-    return [];
-  }
-}
-
 export default function App() {
   const ctx = useCordis();
   const [settings, setSettings] = useLauncherSettings();
-  const [systemInfo, setSystemInfo] = useState<SystemInfo | null>(null);
-  const [manifest, setManifest] = useState<VersionManifest | null>(null);
-  const [installed, setInstalled] = useState<InstalledVersion[]>([]);
-  const [javaInstalls, setJavaInstalls] = useState<JavaInstall[]>([]);
-  const [javaDetecting, setJavaDetecting] = useState(true);
+  const { isDesktop, readSkinAsDataUrl } = ctx.backend.api;
+  const { systemInfo, manifest, manifestError, manifestLoading, installed, javaInstalls, javaDetecting } = useSnapshot(ctx.library.state);
+  const { refreshManifest, refreshInstalled, refreshJava, detectJavaForRoot } = useMemo(() => ({
+    refreshManifest: ctx.library.refreshManifest,
+    refreshInstalled: ctx.library.refreshInstalled,
+    refreshJava: ctx.library.refreshJava,
+    detectJavaForRoot: ctx.library.detectJava,
+  }), [ctx]);
   const [selectedVersion, setSelectedVersion] = useState("");
-  const [msAccount, setMsAccount] = useState<MsAccount | null>(null);
-  const [lsAccount, setLsAccount] = useState<LittleSkinAccount | null>(null);
+  const { msAccount, lsAccount, accountKind } = useSnapshot(ctx.accounts.state);
   const [accountOpen, setAccountOpen] = useState(false);
   const [accountDialogProvider, setAccountDialogProvider] = useState<AccountKind | undefined>();
-  // Microsoft and LittleSkin are independent sign-ins; the player picks which
-  // one launches use (or the offline account) from the login menu. Either
-  // sign-in is kept while the other one is used.
-  const [accountKind, setAccountKind] = useState<"offline" | AccountKind>(() => {
-    const saved = localStorage.getItem("osml.accountKind");
-    // Migrate the old offline toggle: `1` meant "play offline", `0`/missing
-    // meant "use the Microsoft sign-in".
-    if (saved === "microsoft" || saved === "littleskin" || saved === "offline") {
-      return saved;
-    }
-    return localStorage.getItem("osml.offlineMode") === "1" ? "offline" : "microsoft";
-  });
-  useEffect(() => {
-    localStorage.setItem("osml.accountKind", accountKind);
-    localStorage.setItem("osml.offlineMode", accountKind === "offline" ? "1" : "0");
-  }, [accountKind]);
   /** The account launches actually use; `null` means the offline account. */
   const activeAccount =
     accountKind === "microsoft"
@@ -281,41 +189,29 @@ export default function App() {
           : null
         : null;
   /** Only a Microsoft sign-in can drive the Store Bedrock client. */
-  const bedrockSignedIn = accountKind === "microsoft" && Boolean(msAccount?.signedIn);
+  const bedrockSignedIn = ctx.accounts.bedrockSignedIn;
   const [installTarget, setInstallTarget] = useState<VersionSummary | null>(null);
   const [view, setView] = useState<ViewId>("home");
   const [settingsTab, setSettingsTab] = useState<
     "launch" | "download" | "personalization" | "about"
   >("launch");
-  const [manifestLoading, setManifestLoading] = useState(true);
-  const [manifestError, setManifestError] = useState<string | null>(null);
-  const [installingVersion, setInstallingVersion] = useState<string | null>(null);
-  const [installQueue, setInstallQueue] = useState<
-    Array<{ versionId: string; selection?: LoaderSelection }>
-  >(() => {
-    try {
-      const saved = localStorage.getItem("cobble.saved-queue");
-      if (saved) {
-        return JSON.parse(saved);
-      }
-    } catch {}
-    return [];
-  });
-  const [installProgress, setInstallProgress] = useState<InstallProgress | null>(null);
+  const queue = useMemo(() => ctx.installQueue, [ctx]);
+  const activeInstall = useSnapshot(queue.active);
+  const installingVersion = activeInstall ? installLabel(activeInstall) : null;
+  const installQueue = useSnapshot(queue.pending);
+  const [installProgress, setInstallProgress] = useState<InstallProgress | null>(() => ctx.installer.progress.read());
   const [lastInstallProgress, setLastInstallProgress] = useState<InstallProgress | null>(
     null,
   );
   const [peakSpeedBps, setPeakSpeedBps] = useState(0);
   const [speedHistory, setSpeedHistory] = useState<number[]>([]);
   const [fileEvents, setFileEvents] = useState<DownloadFileEvent[]>([]);
-  const [downloadHistory, setDownloadHistory] =
-    useState<DownloadHistoryRecord[]>(loadDownloadHistory);
-  const [backgroundTasks, setBackgroundTasks] = useState<BackgroundDownloadTask[]>([]);
+  const downloadHistory = useSnapshot(ctx.downloadHistory.records);
+  const backgroundTasks = useSnapshot(ctx.downloads.background);
   const [launchProgress, setLaunchProgress] = useState<InstallProgress | null>(null);
-  const [runtime, setRuntime] = useState<RuntimeView>({ status: "idle" });
+  const runtime = useSnapshot(ctx.game.state);
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [versionSettings, setVersionSettings] = useState(loadVersionSettings);
-  const activeVisibilityRef = useRef<LauncherVisibility>("keep");
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
     try {
       return localStorage.getItem("cobble.sidebar.collapsed") === "1";
@@ -430,65 +326,6 @@ export default function App() {
     [ctx],
   );
 
-  // The Microsoft sign-in decides which Bedrock core a launch may use, so the
-  // preference is pushed once here instead of at every launch button.
-  // LittleSkin never counts: it only works with Java + authlib-injector.
-  useEffect(() => {
-    setBedrockAccountMode(bedrockSignedIn);
-  }, [bedrockSignedIn]);
-
-  // Pick up already signed-in accounts on startup; the backend renews each
-  // session when it aged out (and reports why when it could not).
-  useEffect(() => {
-    let alive = true;
-    getMsAccount(settings.msClientId || undefined)
-      .then((value) => {
-        if (!alive) return;
-        setMsAccount(value);
-        if (value?.sessionError) {
-          pushToast("info", `${value.name} 的登录状态需要刷新`, value.sessionError);
-        }
-      })
-      .catch((error) => console.warn("无法读取 Microsoft 账户", error));
-    getLittleSkinAccount()
-      .then((value) => {
-        if (!alive) return;
-        setLsAccount(value);
-        if (value?.sessionError) {
-          pushToast("info", `${value.name} 的登录状态需要刷新`, value.sessionError);
-        }
-      })
-      .catch((error) => console.warn("无法读取 LittleSkin 账户", error));
-    return () => {
-      alive = false;
-    };
-  }, [settings.msClientId, pushToast]);
-
-  // The mirror preference is process state on the Rust side: push it whenever
-  // it changes so downloads really start from the selected source.
-  useEffect(() => {
-    const timer = window.setTimeout(() => {
-      setDownloadPreference(
-        settings.downloadSource,
-        settings.customSourceUrl || "",
-        settings.downloadThreads,
-      ).catch((error) => {
-        console.warn("无法同步下载设置", error);
-      });
-    }, 80);
-    return () => window.clearTimeout(timer);
-  }, [settings.downloadSource, settings.customSourceUrl, settings.downloadThreads]);
-
-  // PCL2 `NetTaskSpeedLimitHigh` is process-wide on the Rust side.
-  useEffect(() => {
-    const timer = window.setTimeout(() => {
-      setDownloadSpeedLimit(settings.downloadSpeedLimit).catch((error) => {
-        console.warn("无法同步下载限速", error);
-      });
-    }, 80);
-    return () => window.clearTimeout(timer);
-  }, [settings.downloadSpeedLimit]);
-
   useEffect(() => {
     let alive = true;
     if (settings.backgroundType === "custom" && settings.customBackgroundPath) {
@@ -514,67 +351,9 @@ export default function App() {
     };
   }, [settings.backgroundType, settings.customBackgroundPath]);
 
-  const activeInstallParamsRef = useRef<{
-    versionId: string;
-    selection?: LoaderSelection;
-    edition: "java" | "bedrock";
-    bedrockVersionItem?: BedrockVersionItem;
-    apiSource?: string;
-  } | null>(null);
-  const isPausedByUserRef = useRef(false);
-  const isCancelledByUserRef = useRef(false);
-  const installQueueRef = useRef(installQueue);
-
-  useEffect(() => {
-    installQueueRef.current = installQueue;
-    try {
-      if (installQueue.length > 0) {
-        localStorage.setItem("cobble.saved-queue", JSON.stringify(installQueue));
-      } else {
-        localStorage.removeItem("cobble.saved-queue");
-      }
-    } catch {}
-  }, [installQueue]);
-
   useEffect(() => {
     const handleBeforeUnload = () => {
       saveVersionSettings(versionSettingsRef.current);
-      const currentTask = activeInstallParamsRef.current;
-      if (currentTask) {
-        const snap = latestProgressRef.current;
-        const targetName =
-          currentTask.edition === "bedrock"
-            ? currentTask.versionId
-            : currentTask.selection?.instanceName?.trim() || currentTask.versionId;
-        const pausedRecord: DownloadHistoryRecord = {
-          id: `paused-${targetName}-${Date.now()}`,
-          versionId: targetName,
-          status: "paused",
-          threads: settingsRef.current.downloadThreads,
-          totalFiles: snap?.total || 1,
-          totalBytes: snap?.totalBytes || snap?.downloadedBytes || 0,
-          downloadedBytes: snap?.downloadedBytes || 0,
-          peakSpeedBps: peakSpeedRef.current,
-          durationMs: 0,
-          finishedAt: timeNow(),
-          selection: currentTask.selection,
-          edition: currentTask.edition,
-          bedrockVersionItem: currentTask.bedrockVersionItem,
-          apiSource: currentTask.apiSource,
-          pausedReason: "软件关闭自动暂停",
-        };
-        try {
-          const stored: DownloadHistoryRecord[] = JSON.parse(
-            localStorage.getItem(HISTORY_STORAGE_KEY) || "[]",
-          );
-          const filtered = stored.filter((r) => r.versionId !== targetName);
-          localStorage.setItem(
-            HISTORY_STORAGE_KEY,
-            JSON.stringify([pausedRecord, ...filtered].slice(0, 40)),
-          );
-        } catch {}
-        void cancelInstall();
-      }
     };
 
     window.addEventListener("beforeunload", handleBeforeUnload);
@@ -586,14 +365,6 @@ export default function App() {
   useEffect(() => {
     settingsRef.current = settings;
   }, [settings]);
-
-  useEffect(() => {
-    if (!isDesktop) return;
-    void configureDeveloperOptions({
-      devToolsEnabled: settings.enableDevTools,
-      backendConsoleEnabled: settings.showBackendConsole,
-    }).catch(() => undefined);
-  }, [settings.enableDevTools, settings.showBackendConsole]);
 
   useEffect(() => {
     if (!settings.enableExtensions && view === "extensions") setView("home");
@@ -609,61 +380,15 @@ export default function App() {
 
   useEffect(() => {
     try {
-      localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(downloadHistory));
-    } catch {
-      // Ignore storage errors for download history.
-    }
-  }, [downloadHistory]);
-
-  useEffect(() => {
-    try {
       localStorage.setItem("cobble.sidebar.collapsed", sidebarCollapsed ? "1" : "0");
     } catch {
       // Collapsing the sidebar is cosmetic; ignore storage failures.
     }
   }, [sidebarCollapsed]);
 
-  /** 内核/组件类下载统一记录在这里，下载页只读这一份状态。 */
+  // 下载任务由 Cordis 管理，界面在这里记录波形和文件日志。
   const applyContentProgress = useCallback((payload: ContentDownloadProgress) => {
-    const isDone = payload.stage === "done";
-    const isError = payload.stage === "error";
-    const status: BackgroundDownloadTask["status"] = isDone
-      ? "done"
-      : isError
-        ? "error"
-        : "running";
-
     const categoryLabel = getCategoryLabelForWireValue(payload.projectType);
-
-    const task: BackgroundDownloadTask = {
-      id: payload.id,
-      title: payload.title || payload.filename,
-      status,
-      active: !isDone && !isError,
-      stage: payload.stage,
-      detail: payload.detail,
-      doneBytes: payload.doneBytes,
-      totalBytes: payload.totalBytes,
-      speedBps: payload.speedBps,
-      threads: payload.threads,
-      version: categoryLabel,
-      error: payload.error ?? null,
-      startedAt: Date.now(),
-      finishedAt: isDone || isError ? Date.now() : null,
-      resumable: false,
-      partialBytes: payload.doneBytes,
-    };
-
-    setBackgroundTasks((current) => {
-      const existing = current.find((item) => item.id === task.id);
-      const others = current.filter((item) => item.id !== task.id);
-      const updated = {
-        ...task,
-        startedAt: existing?.startedAt ?? task.startedAt,
-      };
-      return [...others, updated].sort((a, b) => a.startedAt - b.startedAt);
-    });
-
     if (payload.speedBps > 0) {
       if (payload.speedBps > peakSpeedRef.current) {
         peakSpeedRef.current = payload.speedBps;
@@ -686,40 +411,22 @@ export default function App() {
   }, []);
 
   const applyBackgroundTask = useCallback((state: MultiplayerInstallState) => {
-    const task = toBackgroundDownloadTask(state);
-    if (!task) return;
-    setBackgroundTasks((current) => {
-      const others = current.filter((item) => item.id !== task.id);
-      return [...others, task].sort((a, b) => a.startedAt - b.startedAt);
-    });
     // EasyTier 内核下载同样计入顶部实时速率、峰值与波形，否则下载页只有
     // 版本安装时顶部才有速度，其他任务进行时一直显示 0 B/s。
-    if (task.speedBps > 0) {
-      if (task.speedBps > peakSpeedRef.current) {
-        peakSpeedRef.current = task.speedBps;
+    if (state.speedBps > 0) {
+      if (state.speedBps > peakSpeedRef.current) {
+        peakSpeedRef.current = state.speedBps;
       }
-      setPeakSpeedBps((prev) => Math.max(prev, task.speedBps));
-      setSpeedHistory((prev) => [...prev.slice(-23), task.speedBps]);
+      setPeakSpeedBps((prev) => Math.max(prev, state.speedBps));
+      setSpeedHistory((prev) => [...prev.slice(-23), state.speedBps]);
     }
   }, []);
-
-  useEffect(() => {
-    let disposed = false;
-    getMultiplayerInstallState(settingsRef.current.gameRoot)
-      .then((state) => {
-        if (!disposed) applyBackgroundTask(state);
-      })
-      .catch((error) => console.warn("无法读取 EasyTier 安装状态", error));
-    return () => {
-      disposed = true;
-    };
-  }, [applyBackgroundTask]);
 
   const handleRetryBackgroundTask = useCallback(
     async (id: string) => {
       if (id !== "easytier") return;
       try {
-        const next = await installEasytier(settingsRef.current.gameRoot);
+        const next = await ctx.multiplayer.install(settingsRef.current.gameRoot);
         pushToast("success", "EasyTier 内核已就绪", next.version ?? undefined);
       } catch (error) {
         pushToast("error", "下载 EasyTier 失败", String(error));
@@ -750,129 +457,13 @@ export default function App() {
     }
   }, []);
 
-  const refreshManifest = useCallback(
-    async (root?: string, force = false) => {
-      const target = root ?? settingsRef.current.gameRoot;
-      if (!target) return;
-      setManifestLoading(true);
-      setManifestError(null);
-      try {
-        const next = await getVersionManifest(target, force);
-        setManifest(next);
-      } catch (error) {
-        setManifestError(String(error));
-      } finally {
-        setManifestLoading(false);
-      }
-    },
-    [],
-  );
-
-  const refreshInstalled = useCallback(
-    async (root?: string) => {
-      const target = root ?? settingsRef.current.gameRoot;
-      if (!target) return [] as InstalledVersion[];
-      try {
-        const next = await getInstalledVersions(target);
-        setInstalled((prev) => {
-          if (
-            prev.length === next.length &&
-            prev.every(
-              (item, idx) =>
-                item.id === next[idx].id &&
-                item.installedAt === next[idx].installedAt &&
-                item.type === next[idx].type &&
-                item.loader === next[idx].loader &&
-                item.loaderVersion === next[idx].loaderVersion &&
-                item.optifineVersion === next[idx].optifineVersion,
-            )
-          ) {
-            return prev;
-          }
-          return next;
-        });
-        return next;
-      } catch (error) {
-        pushToast("error", "读取已安装版本失败", String(error));
-        return [] as InstalledVersion[];
-      }
-    },
-    [pushToast],
-  );
-
-  const detectJavaForRoot = useCallback(async (root: string) => {
-    if (!root) {
-      setJavaDetecting(false);
-      return [] as JavaInstall[];
-    }
-    setJavaDetecting(true);
-    try {
-      const installs = await detectJava(root);
-      setJavaInstalls(installs);
-      return installs;
-    } catch {
-      return [] as JavaInstall[];
-    } finally {
-      setJavaDetecting(false);
-    }
-  }, []);
-
-  const refreshJava = useCallback(async () => {
-    const root = settingsRef.current.gameRoot;
-    setJavaDetecting(true);
-    try {
-      const installs = await detectJava(root);
-      setJavaInstalls(installs);
-      pushToast(
-        "success",
-        "Java 检测完成",
-        installs.length
-          ? `找到 ${installs.length} 个运行时，最高 Java ${installs[0]?.major}。`
-          : "没有找到 Java，首次启动会自动下载 Temurin JRE。",
-      );
-    } catch (error) {
-      pushToast("error", "Java 检测失败", String(error));
-    } finally {
-      setJavaDetecting(false);
-    }
-  }, [pushToast]);
-
-  // Boot: read system info (settings disk hydration is handled by Cordis SettingsService).
   useEffect(() => {
-    let alive = true;
-    getSystemInfo()
-      .then((info) => {
-        if (!alive) return;
-        setSystemInfo(info);
-        setJavaInstalls((current) => (current.length ? current : info.javaInstalls));
-        setSettings((current) =>
-          (!current.gameRoot.trim() || current.gameRoot.includes(".cobble")) ? { ...current, gameRoot: info.defaultRoot } : current,
-        );
-      })
-      .catch((error) => {
-        if (alive) pushToast("error", "无法读取系统信息", String(error));
-      });
-    return () => {
-      alive = false;
-    };
-  }, [pushToast]);
-
-  // Reload versions whenever the game directory changes.
-  useEffect(() => {
-    if (!settings.gameRoot) return;
-    if (lastRoot.current !== settings.gameRoot) {
-      lastRoot.current = settings.gameRoot;
-      setInstalled([]);
-      setManifest(null);
-      setSelectedVersion("");
-      detectedVersionsRef.current = new Set();
-      hasScannedVersionsRef.current = false;
-      setJavaInstalls([]);
-      void detectJavaForRoot(settings.gameRoot);
-    }
-    void refreshManifest(settings.gameRoot);
-    void refreshInstalled(settings.gameRoot);
-  }, [settings.gameRoot, refreshInstalled, refreshManifest, detectJavaForRoot]);
+    if (lastRoot.current === settings.gameRoot) return;
+    lastRoot.current = settings.gameRoot;
+    setSelectedVersion("");
+    detectedVersionsRef.current = new Set();
+    hasScannedVersionsRef.current = false;
+  }, [settings.gameRoot]);
 
   // Automatically select a detected instance. A manual pick is kept until the
   // scan finds a new version; with the setting off the launcher only fills in
@@ -954,7 +545,7 @@ export default function App() {
     if (navigation.tasks.size > 0) return;
     // A queued install continues on the download manager; return once the
     // queue has drained instead of bouncing between pages.
-    if (installQueueRef.current.length > 0) return;
+    if (queue.pending.read().length > 0) return;
     downloadNavigationRef.current = null;
     if (!navigation.cancelled) setView(navigation.view);
   }, []);
@@ -1019,6 +610,12 @@ export default function App() {
             window.cancelAnimationFrame(progressRaf);
             progressRaf = null;
           }
+        });
+
+        subCtx.on("installer/end", () => {
+          if (progressRaf !== null) window.cancelAnimationFrame(progressRaf);
+          progressRaf = null;
+          queuedProgress = null;
         });
 
         subCtx.on("backend/install-progress", (incoming) => {
@@ -1113,46 +710,9 @@ export default function App() {
           pushLog(payload.stream, payload.line);
         });
 
-        subCtx.on("backend/game-status", (status) => {
-          setRuntime({
-            status: status.state,
-            detail: status.detail,
-            pid: status.pid,
-            versionId: status.versionId,
-            windowVisible: status.windowVisible,
-          });
-          if (status.state !== "preparing") {
-            setLaunchProgress(null);
-          }
-          if (status.state === "running" && status.windowVisible !== false && isDesktop) {
-            const vis = activeVisibilityRef.current;
-            if (vis === "close") {
-              try {
-                void getCurrentWindow().close();
-              } catch {}
-            } else if (vis === "hide") {
-              try {
-                void getCurrentWindow().hide();
-              } catch {}
-            }
-          } else if (status.state === "idle" && isDesktop && activeVisibilityRef.current === "hide") {
-            try {
-              const win = getCurrentWindow();
-              void win.show();
-              void win.setFocus();
-            } catch {}
-          }
-        });
+        subCtx.on("game/progress", setLaunchProgress);
 
         subCtx.on("backend/game-exit", (payload) => {
-          setLaunchProgress(null);
-          if (isDesktop && activeVisibilityRef.current === "hide") {
-            try {
-              const win = getCurrentWindow();
-              void win.show();
-              void win.setFocus();
-            } catch {}
-          }
           if (payload.code !== null && payload.code !== 0) {
             const detail = payload.detail?.trim();
             const logPath = payload.logPath?.trim();
@@ -1172,7 +732,6 @@ export default function App() {
               `游戏返回代码 ${payload.code}${logPath ? `，完整日志：${logPath}` : ""}`,
             );
           }
-          void refreshInstalled();
         });
 
         subCtx.on("backend/multiplayer-install", (state) => {
@@ -1195,12 +754,12 @@ export default function App() {
     };
   }, [
     applyBackgroundTask,
+    applyContentProgress,
     beginDownloadNavigation,
     ctx,
     endDownloadNavigation,
     pushLog,
     pushToast,
-    refreshInstalled,
   ]);
 
   const bestJava = useMemo(() => {
@@ -1254,19 +813,18 @@ export default function App() {
     async (versionId: string, edition: "java" | "bedrock") => {
       try {
         if (edition === "java") {
-          await deleteVersion(settings.gameRoot, versionId);
+          await ctx.versions.remove(settings.gameRoot, versionId, edition);
           setVersionSettings((curr) => {
             const next = { ...curr };
             delete next[versionId];
             return next;
           });
           pushToast("success", "已成功删除版本", `Java 版本 ${versionId} 目录已彻底移除。`);
-          await refreshInstalled(settings.gameRoot);
           if (selectedVersion === versionId) {
             setSelectedVersion("");
           }
         } else {
-          await deleteBedrockVersion(versionId, settings.gameRoot);
+          await ctx.versions.remove(settings.gameRoot, versionId, edition);
           pushToast("success", "已成功删除基岩版核心", `基岩版核心 ${versionId} 目录已彻底移除。`);
           if (selectedBedrockVersion === versionId) {
             setSelectedBedrockVersion("uwp");
@@ -1279,311 +837,62 @@ export default function App() {
     [settings.gameRoot, selectedVersion, selectedBedrockVersion, pushToast, refreshInstalled],
   );
 
-  const handleInstall = useCallback(
-    async (versionId: string, selection?: LoaderSelection) => {
-      if (installingVersion) {
-        setInstallQueue((prev) => [...prev, { versionId, selection }]);
-        const targetId = selection?.instanceName?.trim() || versionId;
-        pushToast(
-          "info",
-          "已加入安装队列",
-          `正在安装 ${installingVersion}，已将 ${targetId} 放入队列（排队第 ${installQueue.length + 1} 位）。`,
-        );
-        return;
-      }
-      const root = settingsRef.current.gameRoot;
-      if (!root) {
-        pushToast("error", "游戏目录为空", "请先在设置中选择游戏目录。");
-        setView("settings");
-        return;
-      }
-      const targetId = selection?.instanceName?.trim() || versionId;
-      const downloadToken = `version:${targetId}`;
-      beginDownloadNavigation(downloadToken);
-      const threads = settingsRef.current.downloadThreads;
-      const startedAt = Date.now();
-      peakSpeedRef.current = 0;
-      setPeakSpeedBps(0);
-      setSpeedHistory([]);
-      setInstallingVersion(targetId);
-      activeInstallParamsRef.current = {
-        versionId,
-        selection,
-        edition: "java",
-      };
-      isPausedByUserRef.current = false;
-      isCancelledByUserRef.current = false;
+  useCordisEvent("installer/start", (token, progress) => {
+    beginDownloadNavigation(token);
+    peakSpeedRef.current = 0;
+    setPeakSpeedBps(0);
+    setSpeedHistory([]);
+    setInstallProgress(progress);
+    setLastInstallProgress(progress);
+    latestProgressRef.current = progress;
+    pushLog("cobble", "开始安装 " + progress.versionId);
+  });
 
-      const initialProgress: InstallProgress = {
-        versionId: targetId,
-        stage: "prepare",
-        done: 0,
-        total: 100,
-        detail: "准备下载",
-        downloadedBytes: 0,
-        totalBytes: 0,
-        speedBps: 0,
-        threads,
-        activeThreads: 1,
-      };
-      setInstallProgress(initialProgress);
-      setLastInstallProgress(initialProgress);
-      latestProgressRef.current = initialProgress;
-      pushLog(
-        "cobble",
-        `开始安装 Minecraft ${targetId}（基础版本 ${versionId}，${threads} 线程全组件并发下载）…`,
-      );
-      try {
-        const res = await installVersion(root, versionId, threads, selection);
-        const next = await refreshInstalled(root);
-        setSelectedVersion(res.versionId);
-        const count = next.find((entry) => entry.id === res.versionId);
-        const lastSnap = latestProgressRef.current;
-        const record: DownloadHistoryRecord = {
-          id: `${res.versionId}-${Date.now()}`,
-          versionId: res.versionId,
-          status: "completed",
-          threads,
-          totalFiles: 1 + res.libraries + res.assets,
-          totalBytes: lastSnap?.totalBytes || lastSnap?.downloadedBytes || 0,
-          peakSpeedBps: peakSpeedRef.current,
-          durationMs: Math.max(100, Date.now() - startedAt),
-          finishedAt: timeNow(),
-        };
-        setDownloadHistory((prev) => [record, ...prev].slice(0, 40));
-        pushToast(
-          "success",
-          `${res.versionId} 已安装`,
-          count ? "游戏文件与附加工具安装完成，可以开始游戏。" : "可以开始游戏。",
-        );
-        endDownloadNavigation(downloadToken);
-      } catch (error) {
-        if (isPausedByUserRef.current || isCancelledByUserRef.current) {
-          abortDownloadNavigation();
-          return;
-        }
-        const record: DownloadHistoryRecord = {
-          id: `${targetId}-${Date.now()}`,
-          versionId: targetId,
-          status: "failed",
-          threads,
-          totalFiles: 0,
-          totalBytes: latestProgressRef.current?.downloadedBytes ?? 0,
-          peakSpeedBps: peakSpeedRef.current,
-          durationMs: Math.max(100, Date.now() - startedAt),
-          finishedAt: timeNow(),
-          error: String(error),
-        };
-        setDownloadHistory((prev) => [record, ...prev].slice(0, 40));
-        pushToast("error", `安装 ${targetId} 失败`, String(error));
-        pushLog("cobble", `安装 ${targetId} 失败: ${String(error)}`);
-        endDownloadNavigation(downloadToken);
-      } finally {
-        activeInstallParamsRef.current = null;
-        isPausedByUserRef.current = false;
-        isCancelledByUserRef.current = false;
-        setInstallingVersion(null);
-        setInstallProgress(null);
-      }
-    },
-    [
-      installingVersion,
-      installQueue.length,
-      beginDownloadNavigation,
-      endDownloadNavigation,
-      abortDownloadNavigation,
-      pushLog,
-      pushToast,
-      refreshInstalled,
-    ],
-  );
-
-  const handleInstallBedrock = useCallback(
-    async (ver: BedrockVersionItem, apiSource?: string) => {
-      const targetLabel = `基岩版 ${ver.version}`;
-      if (installingVersion) {
-        pushToast(
-          "info",
-          "已有任务正在下载",
-          `正在下载 ${installingVersion}，请稍候。`,
-        );
-        return;
-      }
-      const root = settingsRef.current.gameRoot;
-      const downloadToken = `bedrock:${ver.id}`;
-      beginDownloadNavigation(downloadToken);
-      const threads = settingsRef.current.downloadThreads;
-      const startedAt = Date.now();
-      peakSpeedRef.current = 0;
-      setPeakSpeedBps(0);
-      setSpeedHistory([]);
-      setInstallingVersion(targetLabel);
-      activeInstallParamsRef.current = {
-        versionId: targetLabel,
-        edition: "bedrock",
-        bedrockVersionItem: ver,
-        apiSource,
-      };
-      isPausedByUserRef.current = false;
-      isCancelledByUserRef.current = false;
-
-      const initialProgress: InstallProgress = {
-        versionId: `bedrock:${ver.id}`,
-        stage: "prepare",
-        done: 0,
-        total: 100,
-        detail: `准备多线程下载 ${targetLabel}`,
-        downloadedBytes: 0,
-        totalBytes: 0,
-        speedBps: 0,
-        threads,
-        activeThreads: 1,
-      };
-      setInstallProgress(initialProgress);
-      setLastInstallProgress(initialProgress);
-      latestProgressRef.current = initialProgress;
-      pushLog(
-        "cobble",
-        `开始多线程下载 ${targetLabel}（${threads} 线程 Range 分片并发加速）…`,
-      );
-
-      try {
-        const res = await installBedrockVersion(
-          ver.id,
-          ver.downloadUrl,
-          root,
-          apiSource,
-          threads,
-        );
-        const lastSnap = latestProgressRef.current;
-        const record: DownloadHistoryRecord = {
-          id: `bedrock-${ver.id}-${Date.now()}`,
-          versionId: targetLabel,
-          status: "completed",
-          threads,
-          totalFiles: 1,
-          totalBytes:
-            lastSnap?.totalBytes ||
-            lastSnap?.downloadedBytes ||
-            ver.size ||
-            85_983_232,
-          peakSpeedBps: peakSpeedRef.current,
-          durationMs: Math.max(100, Date.now() - startedAt),
-          finishedAt: timeNow(),
-        };
-        setDownloadHistory((prev) => [record, ...prev].slice(0, 40));
-        setSelectedBedrockVersion(ver.id);
-        setSelectedVersion(`bedrock:${ver.id}`);
+  useCordisEvent("installer/end", (token, interrupted, selected) => {
+    setInstallProgress(null);
+    if (selected) {
+      setSelectedVersion(selected);
+      if (selected.startsWith("bedrock:")) {
+        const id = selected.slice(8);
+        setSelectedBedrockVersion(id);
         try {
-          localStorage.setItem("cobble.selected-bedrock", ver.id);
-          localStorage.setItem("cobble.selected-version", `bedrock:${ver.id}`);
+          localStorage.setItem("cobble.selected-bedrock", id);
+          localStorage.setItem("cobble.selected-version", selected);
         } catch {}
-        pushToast("success", `${targetLabel} 安装完成`, res);
-        pushLog("cobble", `${targetLabel} 安装成功: ${res}`);
-        endDownloadNavigation(downloadToken);
-      } catch (error) {
-        if (isPausedByUserRef.current || isCancelledByUserRef.current) {
-          abortDownloadNavigation();
-          return;
-        }
-        const record: DownloadHistoryRecord = {
-          id: `bedrock-${ver.id}-${Date.now()}`,
-          versionId: targetLabel,
-          status: "failed",
-          threads,
-          totalFiles: 0,
-          totalBytes: latestProgressRef.current?.downloadedBytes ?? 0,
-          peakSpeedBps: peakSpeedRef.current,
-          durationMs: Math.max(100, Date.now() - startedAt),
-          finishedAt: timeNow(),
-          error: String(error),
-        };
-        setDownloadHistory((prev) => [record, ...prev].slice(0, 40));
-        pushToast("error", `安装 ${targetLabel} 失败`, String(error));
-        pushLog("cobble", `安装 ${targetLabel} 失败: ${String(error)}`);
-        endDownloadNavigation(downloadToken);
-      } finally {
-        activeInstallParamsRef.current = null;
-        isPausedByUserRef.current = false;
-        isCancelledByUserRef.current = false;
-        setInstallingVersion(null);
-        setInstallProgress(null);
       }
-    },
-    [
-      installingVersion,
-      beginDownloadNavigation,
-      endDownloadNavigation,
-      abortDownloadNavigation,
-      pushLog,
-      pushToast,
-    ],
-  );
-
-  const handlePauseInstall = useCallback(async () => {
-    const currentTask = activeInstallParamsRef.current;
-    if (!currentTask) return;
-    abortDownloadNavigation();
-    isPausedByUserRef.current = true;
-    await cancelInstall();
-    const snap = latestProgressRef.current;
-    const targetName =
-      currentTask.edition === "bedrock"
-        ? currentTask.versionId
-        : currentTask.selection?.instanceName?.trim() || currentTask.versionId;
-    const pausedRecord: DownloadHistoryRecord = {
-      id: `paused-${targetName}-${Date.now()}`,
-      versionId: targetName,
-      status: "paused",
-      threads: settingsRef.current.downloadThreads,
-      totalFiles: snap?.total || 1,
-      totalBytes: snap?.totalBytes || snap?.downloadedBytes || 0,
-      downloadedBytes: snap?.downloadedBytes || 0,
-      peakSpeedBps: peakSpeedRef.current,
-      durationMs: 0,
-      finishedAt: timeNow(),
-      selection: currentTask.selection,
-      edition: currentTask.edition,
-      bedrockVersionItem: currentTask.bedrockVersionItem,
-      apiSource: currentTask.apiSource,
-      pausedReason: "用户手动暂停",
-    };
-    setDownloadHistory((prev) => {
-      const filtered = prev.filter((r) => r.versionId !== targetName);
-      return [pausedRecord, ...filtered].slice(0, 40);
-    });
-    setInstallingVersion(null);
-    setInstallProgress(null);
-    pushToast(
-      "info",
-      "下载已暂停",
-      `已保存 ${targetName} 当前分片下载进度，可随时点击【继续下载】恢复。`,
-    );
-    pushLog("cobble", `已暂停 ${targetName} 下载。`);
-  }, [abortDownloadNavigation, pushLog, pushToast]);
-
-  const handleCancelInstall = useCallback(async () => {
-    const currentTask = activeInstallParamsRef.current;
-    if (!currentTask) return;
-    abortDownloadNavigation();
-    isCancelledByUserRef.current = true;
-    await cancelInstall(true);
-    const targetName =
-      currentTask.edition === "bedrock"
-        ? currentTask.versionId
-        : currentTask.selection?.instanceName?.trim() || currentTask.versionId;
-    if (currentTask.edition !== "bedrock") {
-      void refreshInstalled(settingsRef.current.gameRoot);
     }
-    setInstallingVersion(null);
-    setInstallProgress(null);
-    pushToast("info", "下载已取消", `已取消 ${targetName} 的下载任务并清理下载缓存。`);
-    pushLog("cobble", `已取消 ${targetName} 下载并清理下载缓存。`);
-  }, [abortDownloadNavigation, pushLog, pushToast, refreshInstalled]);
+    if (interrupted) abortDownloadNavigation();
+    else endDownloadNavigation(token);
+  });
+
+  const scheduleInstall = useCallback((task: InstallTask) => {
+    if (!settingsRef.current.gameRoot) {
+      pushToast("error", "游戏目录为空", "请先在设置中选择游戏目录。");
+      setView("settings");
+      return;
+    }
+    const done = queue.enqueue(task);
+    if (!done) {
+      pushToast("info", "任务已存在", installLabel(task));
+    } else if (queue.pending.read().length) {
+      pushToast("info", "已加入安装队列", `${installLabel(task)} 排队第 ${queue.pending.read().length} 位。`);
+    }
+    return done || undefined;
+  }, [queue, pushToast]);
+
+  const handleInstall = useCallback((versionId: string, selection?: LoaderSelection) =>
+    scheduleInstall({ edition: "java", versionId, selection }), [scheduleInstall]);
+
+  const handleInstallBedrock = useCallback(async (ver: BedrockVersionItem, apiSource?: string) =>
+    scheduleInstall({ edition: "bedrock", versionId: `基岩版 ${ver.version}`, bedrockVersionItem: ver, apiSource }),
+    [scheduleInstall]);
+
+  const handlePauseInstall = () => ctx.installer.interrupt();
+  const handleCancelInstall = () => ctx.installer.interrupt(true);
 
   const handleResumeInstall = useCallback(
     async (record: DownloadHistoryRecord) => {
-      setDownloadHistory((prev) => prev.filter((r) => r.id !== record.id));
+      ctx.downloadHistory.remove(record.id);
       if (record.edition === "bedrock" && record.bedrockVersionItem) {
         void handleInstallBedrock(record.bedrockVersionItem, record.apiSource);
       } else if (record.edition === "bedrock") {
@@ -1605,7 +914,7 @@ export default function App() {
           record.apiSource,
         );
       } else {
-        const rawId = record.versionId.replace(/^Minecraft /, "").trim();
+        const rawId = record.baseVersionId || record.versionId.replace(/^Minecraft /, "").trim();
         void handleInstall(rawId, record.selection);
       }
     },
@@ -1613,17 +922,9 @@ export default function App() {
   );
 
   const handleRemoveQueueItem = useCallback((idx: number) => {
-    setInstallQueue((prev) => prev.filter((_, i) => i !== idx));
+    queue.remove(idx);
     pushToast("info", "已移出队列", "已取消该任务的等待排队。");
-  }, [pushToast]);
-
-  useEffect(() => {
-    if (!installingVersion && installQueue.length > 0) {
-      const [next, ...rest] = installQueue;
-      setInstallQueue(rest);
-      void handleInstall(next.versionId, next.selection);
-    }
-  }, [installingVersion, installQueue, handleInstall]);
+  }, [queue, pushToast]);
 
   const handleRepairVersion = useCallback(
     async (versionId: string) => {
@@ -1641,12 +942,7 @@ export default function App() {
       );
       pushLog("cobble", `开始自动补全 ${versionId}…`);
       try {
-        const result = await installVersion(
-          root,
-          versionId,
-          settingsRef.current.downloadThreads,
-        );
-        await refreshInstalled(root);
+        const result = await ctx.versions.repair(root, versionId);
         pushToast(
           "success",
           "游戏文件已补全",
@@ -1707,26 +1003,14 @@ export default function App() {
           const bedrockName = bedrockSignedIn
             ? (msAccount?.name ?? settings.playerName.trim())
             : settings.playerName.trim();
-          const msg = await launchBedrock(
+          const msg = await ctx.game.launchBedrock(
             target,
             settingsRef.current.gameRoot,
-            !bedrockSignedIn,
             bedrockName,
+            settingsRef.current.launcherVisibility,
           );
           pushToast("success", "已唤起 Minecraft 基岩版", msg);
           pushLog("cobble", `成功启动 Minecraft 基岩版: ${msg}`);
-          if (isDesktop) {
-            const vis = settingsRef.current.launcherVisibility;
-            if (vis === "close") {
-              try {
-                void getCurrentWindow().close();
-              } catch {}
-            } else if (vis === "hide") {
-              try {
-                void getCurrentWindow().hide();
-              } catch {}
-            }
-          }
         } catch (err) {
           pushToast("error", "启动基岩版失败", String(err));
           pushLog("cobble", `启动基岩版失败: ${String(err)}`);
@@ -1750,24 +1034,6 @@ export default function App() {
         return;
       }
 
-      setLaunchProgress({
-        versionId,
-        stage: "java",
-        done: 0,
-        total: 0,
-        detail: "检查运行环境",
-      });
-      setRuntime({
-        status: "preparing",
-        versionId,
-        detail: "正在检查游戏文件与 Java",
-        windowVisible: false,
-      });
-      pushLog("cobble", `准备启动 Minecraft ${versionId}…`);
-      if (!activeAccount) {
-        pushLog("cobble", "离线模式：单人游戏和离线服务器可用，Realms 请求会被 Mojang 拒绝。");
-      }
-
       const launchSettings = resolveVersionLaunchSettings(
         settingsRef.current,
         versionSettingsRef.current,
@@ -1784,8 +1050,6 @@ export default function App() {
         (launchSettings.windowSize === "default" && launchSettings.resolutionEnabled)
           ? launchSettings.height
           : null;
-
-      activeVisibilityRef.current = launchSettings.launcherVisibility;
 
       const launchRoot = settingsRef.current.gameRoot;
       const launchRequest = {
@@ -1812,130 +1076,19 @@ export default function App() {
         authProvider: accountKind === "offline" ? null : accountKind,
       };
 
-      // A version folder can look installed while a download was interrupted
-      // or the folder was copied without its libraries. Repair it with the same
-      // verified download plan used by the installer, then confirm nothing is
-      // still missing so Java never starts with a broken classpath.
-      const autoRepairGameFiles = async (reason: string) => {
-        setRuntime({
-          status: "preparing",
-          versionId,
-          detail: "正在自动补全缺失的游戏文件",
-          windowVisible: false,
-        });
-        setLaunchProgress({
-          versionId,
-          stage: "files",
-          done: 0,
-          total: 0,
-          detail: "正在补全依赖库与游戏文件",
-        });
-        pushLog("cobble", `检测到 ${versionId} 需要补全（${reason}），开始自动补全…`);
-        const repaired = await installVersion(
-          launchRoot,
-          versionId,
-          settingsRef.current.downloadThreads,
-        );
-        await refreshInstalled(launchRoot);
-        const afterRepair = await checkVersionFiles(launchRoot, versionId).catch(
-          () => null,
-        );
-        if (afterRepair && afterRepair.missingCount > 0) {
-          throw new Error(
-            `自动补全后仍缺少 ${afterRepair.missingCount} 个文件：${afterRepair.missing
-              .slice(0, 3)
-              .join("、")}`,
-          );
-        }
-        pushToast(
-          "success",
-          "游戏文件已补全",
-          `已检查并补齐 ${repaired.libraries} 个依赖库，正在启动…`,
-        );
-        pushLog(
-          "cobble",
-          `${versionId} 自动补全完成（依赖库 ${repaired.libraries}，资源文件 ${repaired.assets}），继续启动。`,
-        );
-        setLaunchProgress({
-          versionId,
-          stage: "java",
-          done: 0,
-          total: 0,
-          detail: "检查 Java 并启动",
-        });
-      };
-
-      // Preflight: catch missing dependencies before Java is asked to start.
-      let preflight: Awaited<ReturnType<typeof checkVersionFiles>> | null = null;
-      try {
-        preflight = await checkVersionFiles(launchRoot, versionId);
-      } catch (preflightError) {
-        // An older core without this command, or an unreadable profile: the
-        // launch-time repair below still covers it.
-        pushLog("cobble", `启动前文件检查跳过：${String(preflightError)}`);
-      }
-      if (preflight && preflight.missingCount > 0) {
-        const sample = preflight.missing
-          .slice(0, 2)
-          .map((path) => path.split(/[\\/]/).pop() || path)
-          .join("、");
-        pushToast(
-          "info",
-          "检测到游戏文件缺失",
-          `缺少 ${preflight.missingCount} 个文件（${sample}），正在自动补全后启动。`,
-        );
-        try {
-          await autoRepairGameFiles("启动前检查发现缺失文件");
-        } catch (repairError) {
-          setRuntime({ status: "idle" });
-          setLaunchProgress(null);
-          pushToast("error", "自动补全游戏文件失败", String(repairError));
-          pushLog("cobble", `${versionId} 自动补全失败: ${String(repairError)}`);
-          return;
-        }
-      }
-
-      try {
-        await launchGame(launchRequest);
-        // Java may have been installed during launch; reflect it in the UI.
-        void detectJavaForRoot(launchRoot);
-      } catch (error) {
-        const message = String(error);
-        const needsFileRepair =
-          /游戏依赖不完整|原生库缺失|客户端 jar 为空或下载不完整/i.test(message);
-        if (needsFileRepair) {
-          try {
-            await autoRepairGameFiles(`启动失败：${message.slice(0, 120)}`);
-            await launchGame(launchRequest);
-            void detectJavaForRoot(launchRoot);
-            return;
-          } catch (repairError) {
-            setRuntime({ status: "idle" });
-            setLaunchProgress(null);
-            pushToast("error", "自动补全后启动失败", String(repairError));
-            pushLog(
-              "cobble",
-              `${versionId} 自动补全后启动失败: ${String(repairError)}`,
-            );
-            return;
-          }
-        }
-        setRuntime({ status: "idle" });
-        setLaunchProgress(null);
-        pushToast("error", "启动失败", message);
-        pushLog("cobble", `启动失败: ${message}`);
-      }
+      if (await ctx.game.launch(launchRequest)) void detectJavaForRoot(launchRoot);
     },
     [
+      ctx,
       detectJavaForRoot,
       installed,
       pushLog,
       pushToast,
-      refreshInstalled,
+      edition,
+      selectedBedrockVersion,
+      settings,
       runtime.status,
       selectedVersion,
-      settings.javaPath,
-      settings.playerName,
       accountKind,
       activeAccount,
       bedrockSignedIn,
@@ -1945,11 +1098,11 @@ export default function App() {
 
   const handleStop = useCallback(async () => {
     try {
-      await stopGame();
+      await ctx.game.stopGame();
     } catch (error) {
       pushToast("error", "无法结束游戏", String(error));
     }
-  }, [pushToast]);
+  }, [ctx, pushToast]);
 
   const openFolder = useCallback(
     async (path: string) => {
@@ -1962,7 +1115,7 @@ export default function App() {
         return;
       }
       try {
-        await openFolderPath(path);
+        await ctx.storage.open(path);
       } catch (error) {
         pushToast("error", "无法打开目录", `${path}\n${String(error)}`);
       }
@@ -2015,8 +1168,8 @@ export default function App() {
         />
       ) : null}
       <TitleBar demo={!isDesktop} title={settings.windowTitle} />
-      <div className="flex min-h-0 flex-1">
-        <Sidebar
+      <div className="grid min-h-0 flex-1 grid-cols-[auto_minmax(0,1fr)] grid-rows-[minmax(0,1fr)_auto]">
+        <LauncherNavigation
           view={view}
           onNavigate={setView}
           onPrefetch={preloadView}
@@ -2027,7 +1180,7 @@ export default function App() {
           javaPath={settings.javaPath}
           javaDetecting={javaDetecting}
           runtimeStatus={runtime.status}
-          launcherVersion={systemInfo?.launcherVersion ?? "index 0.2.1"}
+          launcherVersion={systemInfo?.launcherVersion ?? "index 0.2.2"}
           collapsed={sidebarCollapsed}
           onToggleCollapsed={() => setSidebarCollapsed((current) => !current)}
           skinType={settings.offlineSkinType}
@@ -2040,14 +1193,13 @@ export default function App() {
           extensionsEnabled={settings.enableExtensions}
         />
 
-        <main
-          ref={contentRef}
-          className={
-            view === "home"
-              ? "relative min-h-0 flex-1 overflow-hidden"
-              : "relative min-h-0 flex-1 overflow-y-auto"
-          }
-        >
+        <div className="min-h-0 overflow-hidden">
+          <main
+            ref={contentRef}
+            className={`relative h-full rounded-l-[var(--md-sys-shape-corner-large)] shadow-[0_0_0_var(--md-sys-shape-corner-large)_var(--card-solid)] ${
+              view === "home" ? "overflow-hidden" : "overflow-y-auto"
+            }`}
+          >
           {/* 3D World Grid Layer */}
           {settings.showWorldGrid ? (
             <div
@@ -2058,6 +1210,7 @@ export default function App() {
           {view === "home" ? (
             <div key="home" className="view-enter h-full">
               <HomeView
+                onPickVersion={handleSelectVersion}
                 installed={installed}
                 selectedVersion={selectedVersion}
                 playerName={settings.playerName}
@@ -2085,7 +1238,7 @@ export default function App() {
                   setAccountDialogProvider(provider);
                   setAccountOpen(true);
                 }}
-                onSelectAccount={(kind) => setAccountKind(kind)}
+                onSelectAccount={ctx.accounts.select}
               />
             </div>
           ) : (
@@ -2138,7 +1291,7 @@ export default function App() {
                     void (async () => {
                       try {
                         const target = verId === "uwp" || !verId ? undefined : verId;
-                        const msg = await launchBedrock(target, settings.gameRoot);
+                        const msg = await ctx.game.launchBedrock(target, settings.gameRoot);
                         pushToast("success", "已唤起 Minecraft 基岩版", msg);
                       } catch (err) {
                         pushToast("error", "启动基岩版失败", String(err));
@@ -2226,16 +1379,12 @@ export default function App() {
                   onResumeInstall={(record) => void handleResumeInstall(record)}
                   onRemoveQueueItem={(idx) => handleRemoveQueueItem(idx)}
                   onClearHistory={() => {
-                    setDownloadHistory([]);
-                    setBackgroundTasks((current) =>
-                      current.filter(
-                        (task) => task.status === "running" || task.status === "paused",
-                      ),
-                    );
+                    ctx.downloadHistory.clear();
+                    ctx.downloads.clearFinished();
                   }}
                   onRetryBackgroundTask={(id) => void handleRetryBackgroundTask(id)}
                   onDeleteHistoryItem={(id) =>
-                    setDownloadHistory((prev) => prev.filter((r) => r.id !== id))
+                    ctx.downloadHistory.remove(id)
                   }
                   onOpenVersionSelect={() => setView("download")}
                   onOpenFolder={(path) => void openFolder(path)}
@@ -2280,12 +1429,7 @@ export default function App() {
               ) : null}
 
               {view === "extensions" && settings.enableExtensions ? (
-                <ExtensionsView
-                  gameRoot={settings.gameRoot}
-                  onNotification={(title, message, type) =>
-                    pushToast(type === "error" ? "error" : type === "warning" ? "info" : "success", title, message)
-                  }
-                />
+                <ExtensionsView />
               ) : null}
 
               {view === "settings" ? (
@@ -2304,7 +1448,8 @@ export default function App() {
               </div>
             </Suspense>
           )}
-        </main>
+          </main>
+        </div>
       </div>
 
       {accountOpen ? (
@@ -2324,35 +1469,10 @@ export default function App() {
             onLittleskinClientIdChange={(littleskinClientId) =>
               updateSettings({ littleskinClientId })
             }
-            onMsSignedIn={async (next) => {
-              setMsAccount(next);
-              setAccountKind("microsoft");
-              // 登录成功后从后端重新获取以确保主界面立即更新
-              try {
-                const fresh = await getMsAccount(settings.msClientId || undefined);
-                if (fresh) setMsAccount(fresh);
-              } catch {
-                // 忽略错误，使用对话框传入的账户即可
-              }
-            }}
-            onLsSignedIn={async (next) => {
-              setLsAccount(next);
-              setAccountKind("littleskin");
-              try {
-                const fresh = await getLittleSkinAccount();
-                if (fresh) setLsAccount(fresh);
-              } catch {
-                // 忽略错误，使用对话框传入的账户即可
-              }
-            }}
-            onMsSignedOut={() => {
-              setMsAccount(null);
-              setAccountKind((kind) => (kind === "microsoft" ? "offline" : kind));
-            }}
-            onLsSignedOut={() => {
-              setLsAccount(null);
-              setAccountKind((kind) => (kind === "littleskin" ? "offline" : kind));
-            }}
+            onMsSignedIn={ctx.accounts.signedInMs}
+            onLsSignedIn={ctx.accounts.signedInLs}
+            onMsSignedOut={() => ctx.accounts.signOut("microsoft")}
+            onLsSignedOut={() => ctx.accounts.signOut("littleskin")}
             onNotify={pushToast}
           />
         </Suspense>

@@ -1,4 +1,5 @@
-import { useMemo, useRef, useState } from "react";
+import { useService } from "../core/react";
+import { useSyncExternalStore, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
   Check,
@@ -28,8 +29,6 @@ import {
 import { cn } from "cn";
 import {
   cleanDownloadCache,
-  deleteBedrockVersion,
-  deleteVersion,
 } from "../lib/backend";
 import {
   formatBytes,
@@ -320,7 +319,7 @@ function WorkerTaskCard({ task }: { task: ActiveDownloadTask }) {
       <Progress
         value={pct ?? 45}
         className={cn(
-          "h-1 rounded-sm bg-primary/15 [&_[data-slot=progress-indicator]]:rounded-sm",
+          "h-1 rounded-sm bg-primary/15",
           pct === null && "animate-pulse",
         )}
       />
@@ -449,6 +448,14 @@ export function DownloadsView({
   onRetryBackgroundTask,
   onDismissBackgroundTask,
 }: DownloadsViewProps) {
+  const versions = useService("versions");
+  const downloads = useService("downloads");
+  // Cordis gives methods a new context-bound proxy on each property read.
+  // Keep the subscription stable across renders and reconnect on kernel change.
+  const subscribe = useMemo(() => downloads.subscribeStats, [downloads]);
+  const engine = useSyncExternalStore(subscribe, downloads.stats.read, downloads.stats.read);
+  const transfers = engine?.activeTasks ?? [];
+  const hasTransfers = transfers.length > 0;
   const [activeTab, setActiveTab] = useState<ListTab>("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [showActiveDetails, setShowActiveDetails] = useState(true);
@@ -475,19 +482,19 @@ export function DownloadsView({
   const versionActiveThreads = versionDownloading ? (installProgress?.activeThreads ?? 0) : 0;
   const versionDownloadedBytes = installProgress?.downloadedBytes ?? 0;
   const versionTotalBytes = installProgress?.totalBytes ?? 0;
-  const isDownloading = versionDownloading || hasRunningBg;
-  const speedBps = versionSpeedBps + bgSpeedBps;
-  const activeThreads = versionActiveThreads + bgActiveThreads;
+  const isDownloading = versionDownloading || hasRunningBg || hasTransfers;
+  const speedBps = engine?.speed ?? (versionSpeedBps + bgSpeedBps);
+  const activeThreads = engine?.activeThreads ?? (versionActiveThreads + bgActiveThreads);
   const downloadedBytes = versionDownloading
     ? versionDownloadedBytes
     : hasRunningBg
       ? bgDownloadedBytes
-      : (activeProgress?.downloadedBytes ?? 0);
+      : hasTransfers ? transfers.reduce((sum, t) => sum + t.doneBytes, 0) : (activeProgress?.downloadedBytes ?? 0);
   const totalBytes = versionDownloading
     ? versionTotalBytes
     : hasRunningBg
       ? bgTotalBytes
-      : (activeProgress?.totalBytes ?? 0);
+      : hasTransfers ? transfers.reduce((sum, t) => sum + t.totalBytes, 0) : (activeProgress?.totalBytes ?? 0);
   const activeTasks = versionDownloading ? (installProgress?.activeTasks ?? []) : [];
 
   const stages = useMemo<StageProgress[]>(() => {
@@ -503,6 +510,9 @@ export function DownloadsView({
   });
 
   const overallPercent = useMemo(() => {
+    if (!versionDownloading && !hasRunningBg && hasTransfers) {
+      return totalBytes ? Math.min(100, Math.floor(100 * downloadedBytes / totalBytes)) : 0;
+    }
     // 后台任务进行时按后台任务的字节数计算，不依赖版本安装的进度对象。
     if (!versionDownloading && hasRunningBg) {
       if (bgTotalBytes > 0) {
@@ -536,6 +546,7 @@ export function DownloadsView({
     hasRunningBg,
     bgDownloadedBytes,
     bgTotalBytes,
+    hasTransfers,
   ]);
 
   // Tab Counts
@@ -544,7 +555,7 @@ export function DownloadsView({
   const finishedBackground = backgroundTasks.filter(
     (task) => task.status === "done" || task.status === "error",
   );
-  const activeCount = (versionDownloading ? 1 : 0) + runningBackground.length;
+  const activeCount = ((versionDownloading ? 1 : 0) + runningBackground.length) || transfers.length;
   const queuedCount = installQueue.length;
   const pausedCount =
     history.filter((h) => h.status === "paused").length + pausedBackground.length;
@@ -607,12 +618,13 @@ export function DownloadsView({
 
   const showQueuedRows =
     (activeTab === "all" || activeTab === "queued") &&
-    installQueue.filter((q) =>
+    installQueue.map((q, idx) => ({ ...q, idx, versionId: q.selection?.instanceName?.trim() || q.versionId })).filter((q) =>
       !searchQuery.trim() ||
       q.versionId.toLowerCase().includes(searchQuery.trim().toLowerCase())
     );
 
   const isListEmpty =
+    !(hasTransfers && (activeTab === "all" || activeTab === "active")) &&
     !showActiveRow &&
     (!showQueuedRows || showQueuedRows.length === 0) &&
     visibleBackgroundTasks.length === 0 &&
@@ -640,7 +652,7 @@ export function DownloadsView({
               size="sm"
               className={cn(
                 "h-8 gap-1.5 border-border/80 px-3 text-[11.5px]",
-                showSettingsDrawer ? "bg-accent text-foreground" : "bg-card/70",
+                showSettingsDrawer ? "bg-accent text-accent-foreground" : "bg-card/70",
               )}
               onClick={() => setShowSettingsDrawer(!showSettingsDrawer)}
             >
@@ -769,7 +781,7 @@ export function DownloadsView({
             <SpeedSparkline samples={speedHistory} />
           </div>
           <div className="mt-1 flex items-center justify-between text-[10px] text-muted-foreground">
-            <span>峰值 {formatSpeed(peakSpeedBps)}</span>
+            <span>峰值 {formatSpeed(Math.max(peakSpeedBps, engine?.peak ?? 0))}</span>
             <span className="font-mono text-primary/80">
               {isDownloading ? "高速并发中" : "待命中"}
             </span>
@@ -841,6 +853,50 @@ export function DownloadsView({
           </div>
         </Card>
       </div>
+
+      {engine && (hasTransfers || engine.recentTasks.length > 0) && (
+        <Card className="gap-3 border-border/70 bg-card/60 p-4">
+          <div className="flex items-center justify-between text-xs">
+            <span className="flex items-center gap-2 font-medium"><Download className="size-4 text-primary" />文件传输</span>
+            <span className="text-muted-foreground">{transfers.length} 个进行中 · {engine.activeThreads} 个连接</span>
+          </div>
+          <div className="max-h-56 space-y-3 overflow-y-auto">
+            {transfers.map((task) => {
+              const pct = task.totalBytes ? Math.min(100, Math.floor(100 * task.doneBytes / task.totalBytes)) : null;
+              const rate = engine.rates.get(task.id) ?? 0;
+              const remaining = rate ? Math.ceil((task.totalBytes - task.doneBytes) / rate) : 0;
+              return (
+                <div key={task.id} className="space-y-1.5 text-xs">
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                    <span className="min-w-0 flex-1 truncate" title={task.name}>{task.name}</span>
+                    <span className="text-muted-foreground tabular-nums">
+                      {formatBytes(task.doneBytes)}{task.totalBytes > 0 && " / " + formatBytes(task.totalBytes)}
+                      {rate > 0 && !task.verifying && " · " + formatSpeed(rate)}
+                      {remaining > 0 && !task.verifying && " · 约 " + remaining + " 秒"}
+                    </span>
+                    <span className="text-primary">{task.verifying ? "校验与保存" : pct !== null ? pct + "%" : task.doneBytes ? "传输中" : "等待连接"}</span>
+                  </div>
+                  <progress aria-label={task.name} max={100} value={pct ?? undefined} className="block h-1 w-full accent-primary" />
+                </div>
+              );
+            })}
+          </div>
+          {engine.recentTasks.length > 0 && (
+            <details className="text-xs text-muted-foreground">
+              <summary className="cursor-pointer">最近传输 · {engine.recentTasks[0].name}</summary>
+              <div className="mt-2 max-h-36 space-y-1 overflow-y-auto">
+                {engine.recentTasks.map((task) => (
+                  <div key={task.id} className="flex gap-3">
+                    <span className="min-w-0 flex-1 truncate">{task.name}</span>
+                    <span>{formatBytes(task.doneBytes)}</span>
+                    <span>{task.state === "finished" ? "完成" : task.state === "failed" ? "失败" : "取消"}</span>
+                  </div>
+                ))}
+              </div>
+            </details>
+          )}
+        </Card>
+      )}
 
       {/* Task List Controls & Filters */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border/60 pb-3">
@@ -1092,7 +1148,7 @@ export function DownloadsView({
               <div className="mt-3 space-y-1">
                 <Progress
                   value={overallPercent}
-                  className="h-2 rounded-sm bg-primary/15 [&_[data-slot=progress-indicator]]:rounded-sm"
+                  className="h-2 rounded-sm bg-primary/15"
                 />
                 <div className="flex items-center justify-between font-mono text-[10px] text-muted-foreground">
                   <span>
@@ -1115,7 +1171,7 @@ export function DownloadsView({
                       className={cn(
                         "rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors",
                         activeDetailTab === "threads"
-                          ? "bg-accent text-foreground"
+                          ? "bg-accent text-accent-foreground"
                           : "text-muted-foreground hover:text-foreground",
                       )}
                     >
@@ -1127,7 +1183,7 @@ export function DownloadsView({
                       className={cn(
                         "rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors",
                         activeDetailTab === "stages"
-                          ? "bg-accent text-foreground"
+                          ? "bg-accent text-accent-foreground"
                           : "text-muted-foreground hover:text-foreground",
                       )}
                     >
@@ -1139,7 +1195,7 @@ export function DownloadsView({
                       className={cn(
                         "rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors",
                         activeDetailTab === "logs"
-                          ? "bg-accent text-foreground"
+                          ? "bg-accent text-accent-foreground"
                           : "text-muted-foreground hover:text-foreground",
                       )}
                     >
@@ -1352,7 +1408,7 @@ export function DownloadsView({
                           className={cn(
                             "h-1 rounded-sm",
                             failed
-                              ? "bg-destructive/15 [&_[data-slot=progress-indicator]]:bg-destructive"
+                              ? "bg-destructive/15 [--md-sys-color-primary:var(--destructive)]"
                               : "bg-primary/15",
                           )}
                         />
@@ -1413,7 +1469,7 @@ export function DownloadsView({
 
         {/* 2. Queued Tasks */}
         {showQueuedRows &&
-          showQueuedRows.map((q, idx) => (
+          showQueuedRows.map(({ idx, ...q }) => (
             <Card
               key={`${q.versionId}-${idx}`}
               className="border-border/70 bg-card/50 p-4 transition-colors"
@@ -1591,7 +1647,7 @@ export function DownloadsView({
                       <div className="mt-2 w-full space-y-1">
                         <Progress
                           value={Math.min(100, Math.round(((item.downloadedBytes || 0) / item.totalBytes) * 100))}
-                          className="h-1 rounded-sm bg-amber-500/15 [&_[data-slot=progress-indicator]]:bg-amber-400"
+                          className="h-1 rounded-sm bg-amber-500/15 [--md-sys-color-primary:var(--gold)]"
                         />
                       </div>
                     ) : null}
@@ -1781,9 +1837,9 @@ export function DownloadsView({
                         .replace(/^bedrock:/, "")
                         .trim();
                       if (edition === "bedrock") {
-                        await deleteBedrockVersion(cleanVer, gameRoot);
+                        await versions.remove(gameRoot, cleanVer, "bedrock");
                       } else {
-                        await deleteVersion(gameRoot, cleanVer);
+                        await versions.remove(gameRoot, cleanVer, "java");
                       }
                       await onRefreshInstalled?.();
                     }

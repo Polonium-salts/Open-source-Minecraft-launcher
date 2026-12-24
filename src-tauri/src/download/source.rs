@@ -93,8 +93,7 @@ pub fn set_download_preference(source: &str, custom_url: &str, threads: Option<u
     }
     let configured = guard.threads;
     drop(guard);
-    // PCL2 `NetTaskThreadLimit = ToolDownloadThread + 1`.
-    super::limit::set_thread_limit(configured + 1);
+    super::limit::set_thread_limit(configured);
 }
 
 fn download_preference() -> DownloadPreference {

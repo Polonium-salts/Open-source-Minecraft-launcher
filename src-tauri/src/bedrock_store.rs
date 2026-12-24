@@ -562,6 +562,7 @@ fn file_to_version_with(
         .unwrap_or_else(|| file.file_name.clone());
 
     ContentVersionItem {
+        dependencies: Vec::new(),
         id: format!("{mod_id}:{}", file.id),
         name: display_name,
         version_number,

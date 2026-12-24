@@ -1,3 +1,4 @@
+import { useGameDir } from "./useGameDir";
 import { useState, useCallback, useMemo, useEffect } from "react";
 import {
   AlertTriangle,
@@ -749,12 +750,15 @@ function ModIconTile({
 }
 
 function JavaModManagerPanel({
+  gameDir, isolation,
   versionId,
   gameRoot,
   installedVersion,
   onOpenFolder,
   onNotify,
 }: {
+  gameDir: string;
+  isolation?: string;
   versionId: string;
   gameRoot: string;
   installedVersion?: InstalledVersion;
@@ -773,14 +777,14 @@ function JavaModManagerPanel({
   const loadMods = useCallback(async () => {
     setLoading(true);
     try {
-      const list = await getJavaMods(versionId, gameRoot);
+      const list = await getJavaMods(versionId, gameRoot, isolation);
       setMods(list);
     } catch (e) {
       console.error("加载模组失败", e);
     } finally {
       setLoading(false);
     }
-  }, [versionId, gameRoot]);
+  }, [versionId, gameRoot, isolation]);
 
   useEffect(() => {
     void loadMods();
@@ -789,7 +793,7 @@ function JavaModManagerPanel({
   const handleToggle = async (mod: JavaModItem) => {
     setTogglingFile(mod.fileName);
     try {
-      await toggleJavaMod(versionId, mod.fileName, !mod.enabled, gameRoot);
+      await toggleJavaMod(versionId, mod.fileName, !mod.enabled, gameRoot, isolation);
       await loadMods();
       onNotify?.(
         "info",
@@ -807,7 +811,7 @@ function JavaModManagerPanel({
     if (!deletingMod) return;
     setIsDeleting(true);
     try {
-      await deleteJavaMod(versionId, deletingMod.fileName, gameRoot);
+      await deleteJavaMod(versionId, deletingMod.fileName, gameRoot, isolation);
       onNotify?.("success", "模组已成功删除", deletingMod.fileName);
       setDeletingMod(null);
       await loadMods();
@@ -826,7 +830,7 @@ function JavaModManagerPanel({
         filters: [{ name: "Java 模组 (.jar)", extensions: ["jar", "zip"] }],
       });
       if (selected && typeof selected === "string") {
-        const msg = await installJavaModFile(versionId, selected, gameRoot);
+        const msg = await installJavaModFile(versionId, selected, gameRoot, isolation);
         onNotify?.("success", "模组导入成功", msg);
         await loadMods();
       }
@@ -843,7 +847,7 @@ function JavaModManagerPanel({
     setLoading(true);
     try {
       for (const m of targets) {
-        await toggleJavaMod(versionId, m.fileName, enable, gameRoot);
+        await toggleJavaMod(versionId, m.fileName, enable, gameRoot, isolation);
       }
       onNotify?.(
         "success",
@@ -956,7 +960,7 @@ function JavaModManagerPanel({
                 size="sm"
                 className="h-8 gap-1.5 text-xs border-border/70 hover:bg-muted/30"
                 onClick={() =>
-                  onOpenFolder(joinPath(gameRoot, "versions", versionId, "mods"))
+                  onOpenFolder(joinPath(gameDir, "mods"))
                 }
               >
                 <FolderOpen className="size-3.5" />
@@ -1100,7 +1104,7 @@ function JavaModManagerPanel({
                     size="sm"
                     className="gap-1.5 text-xs"
                     onClick={() =>
-                      onOpenFolder(joinPath(gameRoot, "versions", versionId, "mods"))
+                      onOpenFolder(joinPath(gameDir, "mods"))
                     }
                   >
                     <FolderOpen className="size-3.5" />
@@ -1569,12 +1573,7 @@ export function VersionSettingsView({
 
   // Resource packs, saves and screenshots all live in the game directory the
   // version is launched with, which the isolation mode decides.
-  const javaGameDir = useMemo(() => {
-    const isolation = launchSettings.versionIsolation ?? "all";
-    if (isolation === "none") return gameRoot;
-    if (isolation === "modded" && !isModded) return gameRoot;
-    return joinPath(gameRoot, "versions", selectedVersion);
-  }, [gameRoot, launchSettings.versionIsolation, selectedVersion, isModded]);
+  const javaGameDir = useGameDir(gameRoot, isBedrockVersion ? "" : selectedVersion, launchSettings.versionIsolation, isModded);
 
   const [lastAutoLoadedVersion, setLastAutoLoadedVersion] = useState<string | null>(null);
 
@@ -1587,6 +1586,9 @@ export function VersionSettingsView({
     }
   }, [selectedVersion, isModded, isBedrockVersion, lastAutoLoadedVersion]);
 
+  if (!javaGameDir && selectedVersion) {
+    return <p role="status" className="p-5 text-muted-foreground">正在解析游戏目录，请确认游戏路径可用。</p>;
+  }
   return (
     <div className="space-y-5">
       <PageHeader
@@ -1683,7 +1685,7 @@ export function VersionSettingsView({
                 aria-current={section === "overview" ? "page" : undefined}
                 className={cn(
                   "relative flex h-9 items-center gap-2.5 rounded-md px-2.5 text-[12px] text-muted-foreground transition-colors hover:bg-muted/40 hover:text-foreground",
-                  section === "overview" && "bg-accent/70 text-foreground",
+                  section === "overview" && "bg-accent text-accent-foreground",
                 )}
               >
                 {section === "overview" ? (
@@ -1703,7 +1705,7 @@ export function VersionSettingsView({
                 aria-current={section === "launch" ? "page" : undefined}
                 className={cn(
                   "relative flex h-9 items-center gap-2.5 rounded-md px-2.5 text-[12px] text-muted-foreground transition-colors hover:bg-muted/40 hover:text-foreground",
-                  section === "launch" && "bg-accent/70 text-foreground",
+                  section === "launch" && "bg-accent text-accent-foreground",
                 )}
               >
                 {section === "launch" ? (
@@ -1723,7 +1725,7 @@ export function VersionSettingsView({
                 aria-current={section === "mods" ? "page" : undefined}
                 className={cn(
                   "relative flex h-9 items-center justify-between rounded-md px-2.5 text-[12px] text-muted-foreground transition-colors hover:bg-muted/40 hover:text-foreground",
-                  section === "mods" && "bg-accent/70 text-foreground",
+                  section === "mods" && "bg-accent text-accent-foreground",
                 )}
               >
                 {section === "mods" ? (
@@ -1754,7 +1756,7 @@ export function VersionSettingsView({
                 aria-current={section === "packs" ? "page" : undefined}
                 className={cn(
                   "relative flex h-9 items-center gap-2.5 rounded-md px-2.5 text-[12px] text-muted-foreground transition-colors hover:bg-muted/40 hover:text-foreground",
-                  section === "packs" && "bg-accent/70 text-foreground",
+                  section === "packs" && "bg-accent text-accent-foreground",
                 )}
               >
                 {section === "packs" ? (
@@ -1774,7 +1776,7 @@ export function VersionSettingsView({
                 aria-current={section === "worlds" ? "page" : undefined}
                 className={cn(
                   "relative flex h-9 items-center gap-2.5 rounded-md px-2.5 text-[12px] text-muted-foreground transition-colors hover:bg-muted/40 hover:text-foreground",
-                  section === "worlds" && "bg-accent/70 text-foreground",
+                  section === "worlds" && "bg-accent text-accent-foreground",
                 )}
               >
                 {section === "worlds" ? (
@@ -1908,6 +1910,8 @@ export function VersionSettingsView({
               />
             ) : (
               <JavaModManagerPanel
+                gameDir={javaGameDir}
+                isolation={launchSettings.versionIsolation}
                 versionId={selectedVersion}
                 gameRoot={gameRoot}
                 installedVersion={installedVersion}

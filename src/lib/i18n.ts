@@ -74,6 +74,8 @@ const EN: Record<string, string> = {
   浅色模式: "Light",
   跟随系统: "System",
   强调色: "Accent color",
+  主题配色: "Color scheme",
+  跟随配色: "Use scheme color",
   背景与透明度: "Background & opacity",
   无背景: "None",
   自定义图片: "Custom image",
@@ -235,6 +237,9 @@ const EN: Record<string, string> = {
   官方同步: "Official sync",
   同步失败: "Sync failed",
   刷新更新新闻: "Refresh news",
+  错误详情: "Error details",
+  "本地 Java 版本": "Local Java editions",
+  "尚未安装 Java 版本": "No Java editions installed",
   更新新闻暂时不可用: "News is unavailable",
   "无法连接 Mojang 更新服务。检查网络后重试，不影响启动游戏。":
     "Could not reach Mojang's news service. Check your connection and retry; launching is unaffected.",

@@ -7,63 +7,21 @@ const readline = require('node:readline');
 const { performance } = require('node:perf_hooks');
 const { readElectronFuses } = require('./fuses.cjs');
 const { collectBaselineReport } = require('./measure-baseline.cjs');
-const updater = require('./updater.cjs');
+const { createDesktopKernel } = require('./kernel.cjs');
+let desktopKernel;
 
-// ============================================================================
-// [存储目录] 便携版优先把数据和游戏目录放在程序旁边；若该目录不可写
-// （例如以普通用户运行安装在 Program Files 的版本、Linux AppImage 或
-// macOS .app），则回退到当前用户目录。Chromium 的 userData 必须可写，
-// 否则 GPU/渲染进程会启动失败，主进程随即退出，表现为“闪退”。
-// ============================================================================
-const portableRoot = process.env.PORTABLE_EXECUTABLE_DIR
-  ? path.resolve(process.env.PORTABLE_EXECUTABLE_DIR)
-  : null;
-const executableRoot = app.isPackaged
-  ? path.dirname(process.execPath)
-  : path.resolve(__dirname, '..');
-const preferredRoot = portableRoot || executableRoot;
-const fallbackRoot = path.join(app.getPath('appData'), 'Open-source-Minecraft-launcher');
-
-function ensureWritableDir(candidate) {
-  try {
-    fs.mkdirSync(candidate, { recursive: true });
-    const probe = path.join(candidate, `.write-test-${process.pid}-${Date.now()}`);
-    fs.writeFileSync(probe, 'ok');
-    try {
-      fs.unlinkSync(probe);
-    } catch {}
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function storageAt(root) {
-  return {
-    root,
-    data: fs.existsSync(path.join(root, 'launcher-data')) || !fs.existsSync(path.join(root, 'data')) ? path.join(root, 'launcher-data') : path.join(root, 'data'),
-    game: fs.existsSync(path.join(root, 'game-data')) || !fs.existsSync(path.join(root, '.minecraft')) ? path.join(root, 'game-data') : path.join(root, '.minecraft'),
-  };
-}
-
-let storage = storageAt(preferredRoot);
-if (!ensureWritableDir(storage.data) || !ensureWritableDir(storage.game)) {
-  const fallback = storageAt(fallbackRoot);
-  if (!ensureWritableDir(fallback.data) || !ensureWritableDir(fallback.game)) {
-    dialog.showErrorBox(
-      '启动失败',
-      `启动器无法创建可写的数据目录。\n\n程序目录：${preferredRoot}\n用户目录：${fallbackRoot}\n\n请检查目录权限，或把启动器放到有写入权限的位置后重试。`,
-    );
-    app.exit(1);
-  }
-  console.warn(`程序目录不可写，数据目录已回退到：${fallback.root}`);
-  try {
-    fs.appendFileSync(
-      path.join(fallback.data, 'startup.log'),
-      `[${new Date().toISOString()}] 程序目录不可写（${preferredRoot}），已使用用户目录 ${fallback.root}\n`,
-    );
-  } catch {}
-  storage = fallback;
+const { resolveStorage } = require("./storage.cjs");
+let storage;
+try {
+  storage = resolveStorage({
+    platform: process.platform, env: process.env, home: app.getPath("home"),
+    appData: app.getPath("appData"), executable: process.execPath,
+    packaged: app.isPackaged, developmentRoot: path.resolve(__dirname, ".."),
+  });
+} catch (error) {
+  dialog.showErrorBox("启动失败", error.message);
+  app.exit(1);
+  throw error;
 }
 
 const launcherDir = storage.root;
@@ -453,7 +411,7 @@ function startCore() {
   } catch {}
 
   appendBackendLog('system', `启动核心进程: ${binaryPath}`);
-  appendBackendLog('system', `启动器主程序目录: ${launcherDir}`);
+  appendBackendLog('system', `启动器存储根目录: ${launcherDir}`);
   appendBackendLog('system', `核心配置目录: ${config}`);
   appendBackendLog('system', `默认游戏目录: ${launcherGameDir}`);
   try {
@@ -968,8 +926,6 @@ if (hasSingleInstanceLock) app.whenReady().then(async () => {
     });
   }
 
-  startCore();
-
   mainWindow = new BrowserWindow({
     title: 'Open-source-Minecraft-launcher',
     width: 1220,
@@ -1044,92 +1000,24 @@ if (hasSingleInstanceLock) app.whenReady().then(async () => {
     );
   }
 
-  ipcMain.handle('core:invoke', async (event, command, args) => {
-    trusted(event);
-    if (command === 'get_electron_chromium_profile') return getElectronChromiumProfile();
-    if (command === 'open_login_window') return openLogin(args?.url);
-    if (command === 'close_login_window') {
+  desktopKernel = createDesktopKernel({
+    ipcMain, trusted, dialog, shell, storage,
+    getWindow: () => mainWindow,
+    native: { start: startCore, invoke: invokeCore, stop: stopCore },
+    openLogin,
+    closeLogin() {
       if (loginWindow && !loginWindow.isDestroyed()) loginWindow.close();
-      return;
-    }
-    if (command === 'open_url') {
-      const url = new URL(args?.url);
-      if (!['http:', 'https:'].includes(url.protocol)) throw new Error('仅支持打开 http/https 链接');
-      return shell.openExternal(url.href);
-    }
-    if (command === 'open_folder') {
-      const target = typeof args?.path === 'string' ? args.path.trim() : '';
-      if (!target) throw new Error('目录路径为空');
-      let dir = target;
-      try {
-        if ((await fs.promises.stat(target)).isFile()) dir = path.dirname(target);
-      } catch (error) {
-        if (error.code !== 'ENOENT') throw error;
-        await fs.promises.mkdir(target, { recursive: true });
-      }
-      const error = await shell.openPath(dir);
-      if (error) throw new Error(error);
-      return;
-    }
-    if (command === 'configure_developer_options') return applyDeveloperOptions(args);
-    if (command === 'get_developer_options') {
-      return {
-        devToolsEnabled,
-        backendConsoleEnabled,
-        logPath: backendLogPath,
-        consoleOpen: Boolean(backendConsoleWindow && !backendConsoleWindow.isDestroyed()),
-      };
-    }
-    if (command === 'check_app_update') return updater.checkForUpdate();
-    if (command === 'download_app_update') {
-      return updater.downloadUpdate(
-        args?.asset,
-        (progress) => {
-          if (mainWindow && !mainWindow.isDestroyed()) {
-            mainWindow.webContents.send('core:event', 'update:progress', progress);
-          }
-        },
-        Boolean(args?.force),
-      );
-    }
-    if (command === 'install_app_update') return updater.installUpdate(args?.path);
-    return invokeCore(command, args);
+    },
+    getElectronChromiumProfile,
+    applyDeveloperOptions,
+    getDeveloperOptions: () => ({
+      devToolsEnabled,
+      backendConsoleEnabled,
+      logPath: backendLogPath,
+      consoleOpen: Boolean(backendConsoleWindow && !backendConsoleWindow.isDestroyed()),
+    }),
   });
-
-  ipcMain.handle('dialog:open', async (event, options = {}) => {
-    trusted(event);
-    const properties = [options.directory ? 'openDirectory' : 'openFile'];
-    if (options.multiple) properties.push('multiSelections');
-    const result = await dialog.showOpenDialog(mainWindow, {
-      title: options.title,
-      defaultPath: options.defaultPath,
-      filters: options.filters,
-      properties,
-    });
-    return result.canceled ? null : options.multiple ? result.filePaths : result.filePaths[0] || null;
-  });
-
-  ipcMain.handle('window:action', (event, action) => {
-    trusted(event);
-    switch (action) {
-      case 'close':
-        return mainWindow.close();
-      case 'hide':
-        return mainWindow.hide();
-      case 'show':
-        return mainWindow.show();
-      case 'setFocus':
-        return mainWindow.focus();
-      case 'minimize':
-        return mainWindow.minimize();
-      case 'isMaximized':
-        return mainWindow.isMaximized();
-      case 'toggleMaximize':
-        return mainWindow.isMaximized() ? mainWindow.unmaximize() : mainWindow.maximize();
-      default:
-        throw new Error('Unknown window action');
-    }
-  });
+  await desktopKernel.start();
 
   if (app.isPackaged) {
     try {
@@ -1174,7 +1062,11 @@ if (hasSingleInstanceLock) app.whenReady().then(async () => {
 });
 
 app.on('window-all-closed', () => app.quit());
-app.on('before-quit', () => {
+function stopCore() {
+  if (pendingEventTimer !== null) clearTimeout(pendingEventTimer);
+  pendingEventTimer = null;
+  pendingEventBatch = [];
+  failPending(new Error('启动器已关闭'));
   if (core && core.exitCode === null) {
     try {
       if (core.stdin && core.stdin.writable) core.stdin.end();
@@ -1183,4 +1075,7 @@ app.on('before-quit', () => {
       core.kill();
     } catch {}
   }
+}
+app.on('before-quit', () => {
+  if (desktopKernel) void desktopKernel.stop();
 });

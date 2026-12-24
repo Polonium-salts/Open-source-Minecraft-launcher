@@ -1733,8 +1733,8 @@ fn room_resource_item(
     }
 }
 
-fn scan_room_mods(root: &Path, version_id: &str) -> Vec<RoomResourceItem> {
-    let dir = crate::minecraft::resolve_java_mods_dir(root, version_id);
+fn scan_room_mods(root: &Path, game_dir: &Path) -> Vec<RoomResourceItem> {
+    let dir = game_dir.join("mods");
     let Ok(entries) = std::fs::read_dir(&dir) else {
         return Vec::new();
     };
@@ -2132,7 +2132,7 @@ fn scan_room_resources(root: &Path, version_id: &str, isolation: Option<&str>) -
     let game_dir = crate::minecraft::resolve_java_game_dir(root, version_id, isolation);
     RoomResources {
         version_id: version_id.to_string(),
-        mods: scan_room_mods(root, version_id),
+        mods: scan_room_mods(root, &game_dir),
         shaders: scan_room_shaders(root, &game_dir),
         resource_packs: scan_room_resource_packs(root, version_id, isolation),
         datapacks: scan_room_datapacks(root, version_id, isolation),
@@ -2554,7 +2554,9 @@ async fn fetch_room_file_inner(
     token: String,
     file_id: String,
     socks: u16,
-) -> Result<Vec<u8>, String> {
+    destination: &Path,
+    size: u64,
+) -> Result<(), String> {
     let host = host
         .trim()
         .trim_matches(|character| character == '[' || character == ']');
@@ -2593,35 +2595,30 @@ async fn fetch_room_file_inner(
             .write_all(request.as_bytes())
             .await
             .map_err(|error| format!("请求房间文件失败：{error}"))?;
-        let mut raw = Vec::new();
-        stream
-            .read_to_end(&mut raw)
-            .await
-            .map_err(|error| format!("读取房间文件失败：{error}"))?;
-        Ok::<Vec<u8>, String>(raw)
+        let mut reader = BufReader::new(stream);
+        let mut header = Vec::new();
+        let mut bounded = (&mut reader).take(16 * 1024);
+        loop {
+            let n = bounded.read_until(b'\n', &mut header).await.map_err(|e| e.to_string())?;
+            if n == 0 { return Err("房主的文件响应不完整".to_string()); }
+            if header.ends_with(b"\r\n\r\n") { break; }
+        }
+        let head = String::from_utf8_lossy(&header);
+        match head.lines().next().and_then(|line| line.split_whitespace().nth(1)) {
+            Some("200") => {}
+            Some("403") => return Err("房间资源密钥已失效，让房主重新发码".to_string()),
+            Some("404") => return Err("房主已经移动或删除了该文件".to_string()),
+            _ => return Err("房主拒绝下载该文件".to_string()),
+        }
+        let length = head.lines().filter_map(|line| line.split_once(':'))
+            .find(|(key, _)| key.eq_ignore_ascii_case("content-length"))
+            .and_then(|(_, value)| value.trim().parse::<u64>().ok());
+        if length != Some(size) { return Err("房间文件已变化，请刷新资源列表".to_string()); }
+        Ok(reader)
     };
-
-    let raw = match tokio::time::timeout(Duration::from_secs(120), exchange).await {
-        Ok(Ok(raw)) => raw,
-        Ok(Err(error)) => return Err(error),
-        Err(_) => return Err("下载房间文件超时".to_string()),
-    };
-    let header_end = raw
-        .windows(4)
-        .position(|window| window == b"\r\n\r\n")
-        .ok_or_else(|| "房主的文件响应不完整".to_string())?;
-    let head = String::from_utf8_lossy(&raw[..header_end]);
-    let status = head
-        .lines()
-        .next()
-        .and_then(|line| line.split_whitespace().nth(1))
-        .unwrap_or("");
-    match status {
-        "200" => Ok(raw[header_end + 4..].to_vec()),
-        "403" => Err("房间资源密钥已失效，让房主重新发码".to_string()),
-        "404" => Err("房主已经移动或删除了该文件".to_string()),
-        other => Err(format!("房主拒绝下载该文件（HTTP {other}）")),
-    }
+    let reader = tokio::time::timeout(Duration::from_secs(30), exchange)
+        .await.map_err(|_| "连接房主超时".to_string())??;
+    download::download_stream(reader, destination, size).await
 }
 
 /// 访客一键克隆房主的环境（版本本体、模组、光影、数据包与配置文件）。
@@ -2698,22 +2695,6 @@ pub async fn clone_room_resources(
                 current: item.name.clone(),
             },
         );
-        let bytes = match fetch_room_file_inner(
-            host.clone(),
-            port,
-            token.clone(),
-            item.file_id.clone(),
-            socks,
-        )
-        .await
-        {
-            Ok(bytes) => bytes,
-            Err(error) => {
-                result.failed += 1;
-                result.failures.push(format!("{}: {error}", item.name));
-                continue;
-            }
-        };
         let destination = root.join(&relative);
         if let Some(parent) = destination.parent() {
             if let Err(error) = tokio::fs::create_dir_all(parent).await {
@@ -2725,7 +2706,9 @@ pub async fn clone_room_resources(
                 continue;
             }
         }
-        if let Err(error) = tokio::fs::write(&destination, &bytes).await {
+        if let Err(error) = fetch_room_file_inner(
+            host.clone(), port, token.clone(), item.file_id.clone(), socks, &destination, item.size,
+        ).await {
             result.failed += 1;
             result
                 .failures
@@ -5296,6 +5279,12 @@ mod tests {
             .unwrap();
         assert!(downloaded.status().is_success());
         assert_eq!(downloaded.bytes().await.unwrap().as_ref(), b"jar-bytes");
+
+        let dest = dir.join("guest.jar");
+        fetch_room_file_inner(
+            "127.0.0.1".into(), port, token.clone(), "f1".into(), 0, &dest, 9,
+        ).await.unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"jar-bytes");
 
         let forbidden = client
             .get(format!("http://127.0.0.1:{port}/file?key=wrong&id=f1"))
