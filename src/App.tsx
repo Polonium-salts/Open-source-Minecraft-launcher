@@ -1180,7 +1180,7 @@ export default function App() {
           javaPath={settings.javaPath}
           javaDetecting={javaDetecting}
           runtimeStatus={runtime.status}
-          launcherVersion={systemInfo?.launcherVersion ?? "index 0.2.2"}
+          launcherVersion={systemInfo?.launcherVersion ?? "index 0.2.3"}
           collapsed={sidebarCollapsed}
           onToggleCollapsed={() => setSidebarCollapsed((current) => !current)}
           skinType={settings.offlineSkinType}

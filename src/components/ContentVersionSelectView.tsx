@@ -1,3 +1,4 @@
+import { ModInstallDialog } from "./ModInstallDialog";
 import { findMatchingInstance, normalizeMcVersion } from "../lib/modTarget";
 import { useGameDir } from "./useGameDir";
 import { loadSettings } from "../lib/settings";
@@ -676,6 +677,7 @@ function ProjectVersions({
     onNotify("success", "已复制名称", text);
   };
 
+  const [install, setInstall] = useState<{ build: ContentVersionItem; target: InstalledVersion }>();
   const handleDownload = async (versionItem: ContentVersionItem) => {
     const file = versionItem.files.find((f) => f.primary) ?? versionItem.files[0];
     if (!file) {
@@ -698,11 +700,15 @@ function ProjectVersions({
       );
       return;
     }
+    if (matched) {
+      setInstall({ build: versionItem, target: matched });
+      return;
+    }
     setDownloadingIds((prev) => new Set(prev).add(versionItem.id));
     try {
       const res = await downloadContentFile({
         root: gameRoot,
-        instanceId: isCurseForgeWorld ? selectedVersion : matched?.id,
+        instanceId: isCurseForgeWorld ? selectedVersion : undefined,
         projectType,
         url: file.url,
         filename: file.filename,
@@ -710,8 +716,8 @@ function ProjectVersions({
         size: file.size,
         title: project.title,
         gameVersions: versionItem.gameVersions,
-        loader: isBedrockWorld ? "bedrock" : matched?.loader || versionItem.loaders[0],
-        isolation: matched ? isolationFor(matched.id) : isCurseForgeWorld ? isolation : undefined,
+        loader: isBedrockWorld ? "bedrock" : versionItem.loaders[0],
+        isolation: isCurseForgeWorld ? isolation : undefined,
         sourceProjectId: isCurseForgeWorld ? project.projectId : undefined,
         sourceFileId: isCurseForgeWorld ? versionItem.id : undefined,
         sourceVersion: isCurseForgeWorld ? versionItem.name : undefined,
@@ -798,6 +804,16 @@ function ProjectVersions({
 
   return (
     <div className="space-y-4">
+      {install && <ModInstallDialog
+        project={project} build={install.build} target={install.target}
+        root={gameRoot} isolation={isolationFor(install.target.id)} names={dependencies}
+        close={() => setInstall(undefined)}
+        finish={count => {
+          setDownloadedSet(prev => new Set(prev).add(install.build.id));
+          onNotify("success", count ? "安装完成" : "模组已安装", install.target.id + " · 新增 " + count + " 个文件");
+          setInstall(undefined);
+        }}
+      />}
       {/* Top Project Banner & Navigation */}
       <Card className="gap-0 border-border/70 bg-card/75 p-5 shadow-sm">
         <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">

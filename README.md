@@ -1,17 +1,15 @@
 <div align="center">
 
-<img src="https://cdn.jsdelivr.net/gh/Cerlesse-studio/Open-source-Minecraft-launcher@main/docs/images/logo.png" alt="Open-source-Minecraft-launcher" width="112" height="112" />
+<img src="docs/images/logo.png" alt="Open-source-Minecraft-launcher" width="112" height="112" />
 
 # Open-source-Minecraft-launcher
 
-**轻量 · 现代 · 开源的 Minecraft 启动器**
-
-Java 版 × 基岩版 · 一个应用全搞定
+使用 [Cerl UI](https://github.com/Cerlesse-studio/Cerl-UI) 的开源 Minecraft 启动器，支持 Java 版与基岩版管理、模组下载和多人联机。
 
 <p>
-  <a href="https://github.com/Cerlesse-studio/Open-source-Minecraft-launcher/releases"><img alt="Version" src="https://img.shields.io/badge/version-index%200.2.2-2EA043?style=for-the-badge" /></a>
+  <a href="https://github.com/Polonium-salts/Open-source-Minecraft-launcher/releases"><img alt="Version" src="https://img.shields.io/badge/version-index%200.2.3-2EA043?style=for-the-badge" /></a>
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-GPL--3.0-3DA639?style=for-the-badge" /></a>
-  <a href="https://github.com/Cerlesse-studio/Open-source-Minecraft-launcher/stargazers"><img alt="Stars" src="https://img.shields.io/github/stars/Cerlesse-studio/Open-source-Minecraft-launcher?style=for-the-badge&color=F5B400" /></a>
+  <a href="https://github.com/Polonium-salts/Open-source-Minecraft-launcher/stargazers"><img alt="Stars" src="https://img.shields.io/github/stars/Polonium-salts/Open-source-Minecraft-launcher?style=for-the-badge&color=F5B400" /></a>
 </p>
 
 <p>
@@ -37,75 +35,43 @@ Java 版 × 基岩版 · 一个应用全搞定
 
 ---
 
-> [!TIP]
-> **index 0.2.2** 修复首次启动时工作目录缺失和账户保存异常，统一模组安装目录，增加加载器匹配校验和指定依赖版本查询。[查看更新记录](docs/changelog-0.2.2.md)
-
-## 🔌 index 0.2.1：插件化与性能提升
-
-### 🧩 Cordis 微内核插件化架构
-
-| 改进项 | 实现方式与收益 |
-| :-- | :-- |
-| **核心服务插件化（DI）** | 渲染进程通过 Cordis 管理设置、主题、通知、后端事件、账户、版本库、版本管理、下载、下载历史、安装队列、安装执行、联机、游戏与扩展。Electron 主进程单独管理原生核心、桌面命令、系统操作、更新、开发者工具和 IPC。 |
-| **扩展 `ForkScope` 隔离** | 每个已启用扩展拥有独立作用域。停用或重载时释放监听器与副作用。扩展无法直接取得主进程的 Cordis 上下文。 |
-| **受控事件桥接（`ctx`）** | 扩展后台脚本在兼容 `launcher.*` 与 `chrome.*` API 之外，可直接通过受控 `ctx.on` / `ctx.effect` 订阅核心生命周期事件（如 `game/launch`、`game/exit`、`settings/change`），卸载时自动解绑。 |
-| **统一通知与 IPC 事件总线** | `BackendService` 将 Electron / Rust 底层事件统一桥接为强类型 Cordis 事件，组件通过 `useCordis` / `useService` / `useCordisEvent` 按需订阅，卸载即自动释放。 |
-
-### ⚡ 性能与体积优化
-
-| 优化维度 | 具体措施与效果 |
-| :-- | :-- |
-| **Astro 7 静态壳 + 轻量 UI 体系** | 从纯 SPA 迁移至 **Astro 7 静态壳 + React 19 Islands**，移除重型 `radix-ui` 依赖，使用 **[cerlui-kit2](https://www.npmjs.com/package/cerlui-kit2)** 的主题、设计令牌和 Web Components。依赖表单、键盘和引用的 React 控件使用同一套令牌。可在设置中切换六种配色。 |
-| **构建期 CSS 兼容降级（零运行时开销）** | 新增 `chromium108CssCompatPlugin`（`src/lib/cssCompat.ts`），在构建期静态转换 Tailwind v4 / CerlUI 的 `oklch()` / `oklab()` / `color-mix()`，兼容 Electron 22（Chromium 108）且不增加任何客户端运行负担。 |
-| **细粒度分块与主题节流** | `astro.config.mjs` 将 `vendor-react`、`vendor-ui`、`vendor-icons` 拆分缓存；`ThemeService` 通过 `requestAnimationFrame` 合并高频主题变更，`SettingsService` 采用 200ms 防抖落盘，避免连续重排与磁盘抖动。 |
-| **Rust 并发下载引擎升级** | 重构 `src-tauri/src/download/` 的分段调度（`segments.rs`）、断点续传（`resume.rs`）、完整性校验（`verify.rs`）与结构化错误分类，提升大文件并发吞吐并在取消时彻底释放句柄与临时分片。 |
-| **Electron IPC 合并与三层裁剪** | 高频 `core:event` 按 16ms 窗口批量合并为 `core:events` 防止日志洪峰卡顿界面；结合 L1 打包裁剪（精简语言包与冗余库）、L2 Fuse 加固与 L3 源码级 GN 裁剪配置压缩体积与内存占用。 |
-
-> [!NOTE]
-> 此前 **0.1.9** 变更分析见 [docs/changelog-0.1.8-0.1.9.md](docs/changelog-0.1.8-0.1.9.md) 与下方 [🐞 0.1.9 修复](#-019-修复)。
-
-## 🐞 0.1.9 修复
-
-> 相对 v0.1.8 共 **48 个文件变更（+6584 / −3800）**。逐条分析见 [docs/changelog-0.1.8-0.1.9.md](docs/changelog-0.1.8-0.1.9.md)。
-
-| 修复的 Bug | 修复方式 |
-| :-- | :-- |
-| 🧹 **取消下载残留缓存** | 取消下载后不再残留 `.minecraft/versions/<版本>`、`.part` / `.part.meta` 及 `libraries/`、`assets/`、`meta/installers/` 下的未完成分片与空目录；中止任务会先等文件句柄释放再清理。**暂停下载不受影响**，断点与校验记录照常保留。 |
-| 🐧 **Linux AppImage 启动 `FATAL abort`** | FUSE 挂载下无法为 `chrome-sandbox` 设置 root+4755 SUID 导致启动崩溃；现打包时将主程序重命名 `.bin` 并生成注入 `--no-sandbox` 的启动包装脚本。 |
-| 🔑 **可执行位丢失无法启动** | 打包产物核心、Java 运行时（`bin/`、`jspawnhelper`）与 EasyTier 联机内核在打包阶段 / 解压完成后 / 启动前三处补 `0o755`；zip/tar 解压恢复 Unix 权限位。 |
-| 🛠 **Linux 编译失败** | 补齐 `bedrock.rs` 中仅限 Windows 代码的 `#[cfg]` 条件编译守卫，Linux 可直接编译。 |
-| 📝 **启动崩溃无迹可循** | 主进程 `uncaughtException` / `unhandledRejection` 捕获并写入用户数据目录 `startup.log`。 |
-| 🖥 **无显卡环境启动异常** | 裁剪冗余 `vulkan-1.dll` / `libvulkan.so.1`，同时保留 `d3dcompiler_47` 与 `vk_swiftshader`，无硬件 GPU 时软件渲染回退可用。 |
-| ⚡ **日志刷屏卡界面** | 高频 `core:event` 按 16ms 窗口合并为 `core:events` 批量下发，下载 / 游戏日志洪峰不再阻塞渲染进程。 |
-| 🚦 **下载失败原因不明 / 单镜像卡住** | `DownloadError` 结构化错误分类，出错有名字；多线程分段 + 镜像源自动回退。 |
-
-## ✨ 0.1.4 更新
-
-| 更新 | 说明 |
-| :-- | :-- |
-| 🧩 **扩展系统** | 支持启动器原生扩展（JavaScript + Rust/WASM）与 Chrome Manifest V2 / V3 扩展；安装 `.zip` / `.crx` / 已解压目录，可启停、导出、卸载。 |
-| 🌍 **中英双语** | 界面可在简体中文与 English 之间即时切换，设置会持久保存。 |
-| 🌐 **联机双模式** | 默认纯 IPv6 P2P 直连；没有公网 IPv6 时可切换公益节点模式，由 EasyTier 协助节点打洞与多线路中继。 |
-| 📦 **房间资源克隆** | 访客可以按房主的游戏版本与资源清单，一键克隆模组、光影与数据包，减少「进得去但进不了世界」的版本差异。 |
-| ⬆️ **OTA 自动更新** | 在设置中检查 GitHub Releases、查看更新说明、下载并安装更新；Windows 单文件 / 安装包与 Linux AppImage 可自动替换，macOS 打开 DMG 完成安装。 |
-| 🖥️ **跨平台补全** | Linux 支持 Mojang 官方 `bin-linux` BDS 服务端；macOS 可接管已安装的 MCPELauncher 客户端，Java 版与联机覆盖三平台。 |
-| 🎨 **版本级个性化** | 每个版本可设置独立图标、分类、别名、描述并加入收藏夹。 |
-
 ## 🖼️ 预览
+
+![深色主页，左侧可收缩菜单，中间是更新新闻，右侧可切换账户与游戏版本](docs/images/home.png)
+
+以下截图来自 **0.2.2 与 0.2.3 预览模式**，使用示例账户和实例。点击图片查看原图。
 
 <table>
   <tr>
-    <td colspan="2" align="center"><img src="https://cdn.jsdelivr.net/gh/Cerlesse-studio/Open-source-Minecraft-launcher@main/docs/images/home.png" alt="主页：新闻、账户与一键启动" /><br /><sub>🏠 主页 · 官方动态、当前版本、账户状态与一键启动</sub></td>
+    <td width="50%" valign="top"><a href="docs/images/versions.png"><img src="docs/images/versions.png" alt="版本选择，按版本、分类和收藏筛选本地实例" /></a><br /><b>版本选择</b> · 按版本、分类和收藏筛选本地实例</td>
+    <td width="50%" valign="top"><a href="docs/images/download.png"><img src="docs/images/download.png" alt="下载中心，选择 Java 版、基岩版或内容市场" /></a><br /><b>下载中心</b> · 选择 Java 版、基岩版或内容市场</td>
   </tr>
   <tr>
-    <td align="center" width="50%"><img src="https://cdn.jsdelivr.net/gh/Cerlesse-studio/Open-source-Minecraft-launcher@main/docs/images/download.png" alt="下载中心：Java、基岩版、加载器与内容" /><br /><sub>⬇️ 下载中心 · 全版本、加载器与内容市场</sub></td>
-    <td align="center" width="50%"><img src="https://cdn.jsdelivr.net/gh/Cerlesse-studio/Open-source-Minecraft-launcher@main/docs/images/settings.png" alt="设置：镜像、线程、Java 与外观" /><br /><sub>⚙️ 设置 · 镜像、并发、Java 与外观</sub></td>
+    <td width="50%" valign="top"><a href="docs/images/dependencies.png"><img src="docs/images/dependencies.png" alt="模组依赖，从 Iris Shaders 构建跳转到 Sodium" /></a><br /><b>模组依赖</b> · 从 Iris Shaders 构建跳转到 Sodium</td>
+    <td width="50%" valign="top"><a href="docs/images/version-settings.png"><img src="docs/images/version-settings.png" alt="实例模组管理，导入、搜索、启用或禁用模组" /></a><br /><b>实例模组管理</b> · 导入、搜索、启用或禁用模组</td>
   </tr>
   <tr>
-    <td align="center" width="50%"><img src="https://cdn.jsdelivr.net/gh/Cerlesse-studio/Open-source-Minecraft-launcher@main/docs/images/version-settings.png" alt="实例设置：独立目录、内存与 JVM 参数" /><br /><sub>🧱 实例设置 · 独立目录、内存与 JVM 参数</sub></td>
-    <td align="center" width="50%"><img src="https://cdn.jsdelivr.net/gh/Cerlesse-studio/Open-source-Minecraft-launcher@main/docs/images/running.png" alt="运行监控：进程状态、资源占用与控制台" /><br /><sub>📈 运行监控 · 进程状态、资源占用与日志</sub></td>
+    <td width="50%" valign="top"><a href="docs/images/settings.png"><img src="docs/images/settings.png" alt="个性化，选择浅色主题、配色和主页" /></a><br /><b>个性化</b> · 选择浅色主题、配色和主页</td>
+    <td width="50%" valign="top"><a href="docs/images/running.png"><img src="docs/images/running.png" alt="运行状态，在主页查看运行状态和停止按钮" /></a><br /><b>运行状态</b> · 在主页查看运行状态和停止按钮</td>
   </tr>
 </table>
+
+## 0.2.3 更新
+
+- **一键安装前置模组**。选择构建后，启动器按目标实例的游戏版本和加载器解析依赖。必需项自动加入清单，可选项由你决定。
+- **安装前检查**。识别已安装的相同文件，提示已停用的依赖、同名文件和版本冲突。下载失败时可以重试未完成项。
+- **实例模组管理**。支持按名称或大小排序、按版本与加载器搜索、筛选重复启用的模组 ID，以及对当前搜索结果批量启停。
+
+[完整更新记录](docs/changelog-0.2.3.md) · [开发路线图](docs/launcher-roadmap.md) · [三平台发布工作流](.github/workflows/release.yml)
+
+### 如何安装带依赖的模组
+
+1. 在「下载 → 模组 (Mods)」搜索模组，例如 Iris Shaders。
+2. 打开项目，选择目标实例，展开对应游戏版本与加载器的构建分组。
+3. 点击「下载」，核对目标实例、前置模组和总下载量。勾选需要的可选项，点击「确认安装」。依赖先安装，主模组最后安装。
+4. 在「版本选择 → 版本设置 → 模组管理」查看安装结果。切换目录隔离模式后，已有模组仍保留在原目录。
+
+![0.2.3 安装预览，Iris Shaders 和所需的 Sodium 将安装到同一个 Fabric 实例](docs/images/mod-install.png)
 
 ## ✨ 特性
 
@@ -116,7 +82,7 @@ Java 版 × 基岩版 · 一个应用全搞定
     <td align="center" width="33%">🌐<br /><b>联机双模式</b><br /><sub>纯 IPv6 P2P · 公益节点中继</sub></td>
   </tr>
   <tr>
-    <td align="center">🔐<br /><b>双账户</b><br /><sub>微软正版 · 离线 + 自定义皮肤</sub></td>
+    <td align="center">🔐<br /><b>账户管理</b><br /><sub>微软 · LittleSkin · 离线账户</sub></td>
     <td align="center">🧩<br /><b>全加载器</b><br /><sub>Forge · NeoForge · Fabric · Quilt</sub></td>
     <td align="center">🛒<br /><b>内容市场</b><br /><sub>模组 · 光影 · 地图 · 整合包</sub></td>
   </tr>
@@ -158,10 +124,16 @@ Java 版 × 基岩版 · 一个应用全搞定
 
 ### 📦 下载安装
 
-<a href="https://github.com/Cerlesse-studio/Open-source-Minecraft-launcher/releases"><img alt="Download" src="https://img.shields.io/badge/前往%20Releases%20下载-2EA043?style=for-the-badge&logo=github&logoColor=white" /></a>
+<a href="https://github.com/Polonium-salts/Open-source-Minecraft-launcher/releases"><img alt="Download" src="https://img.shields.io/badge/前往%20Releases%20下载-2EA043?style=for-the-badge&logo=github&logoColor=white" /></a>
+
+| 系统 | GitHub Actions 生成的文件 |
+| --- | --- |
+| Windows x64 | Setup 安装程序或 portable 便携版，任选其一 |
+| macOS Apple Silicon | DMG 安装映像和 ZIP 压缩包 |
+| Linux x64 | AppImage，运行前需授予执行权限 |
 
 > [!NOTE]
-> 当前源码版本为 **index 0.2.2**（包清单版本 `0.2.2`）。GitHub Releases 的安装包可能滞后于仓库代码；以 Releases 页面实际提供的版本为准，或按下方方式从源码构建。
+> 当前源码版本为 **index 0.2.3**（包清单版本 `0.2.3`）。GitHub Releases 的安装包可能滞后于仓库代码；以 Releases 页面实际提供的版本为准，或按下方方式从源码构建。
 >
 > Windows 10 / 11 无需安装 WebView2；Electron 自带 Chromium。暂不支持 Windows 7 / 8 / 8.1。
 >
@@ -171,12 +143,12 @@ Java 版 × 基岩版 · 一个应用全搞定
 
 | 依赖 | 版本 |
 | :-- | :-- |
-| <img src="https://img.shields.io/badge/-Node.js-339933?style=flat-square&logo=nodedotjs&logoColor=white" /> | 20.19+ 或 22.12+ |
+| <img src="https://img.shields.io/badge/-Node.js-339933?style=flat-square&logo=nodedotjs&logoColor=white" /> | 推荐 Node.js 24（与 GitHub Actions 一致），最低 22.23.4 |
 | <img src="https://img.shields.io/badge/-Rust-000000?style=flat-square&logo=rust&logoColor=white" /> | 1.85+（edition 2024） |
 | Electron | 22（随项目安装，无需单独配置） |
 
 ```bash
-git clone https://github.com/Cerlesse-studio/Open-source-Minecraft-launcher.git
+git clone https://github.com/Polonium-salts/Open-source-Minecraft-launcher.git
 cd Open-source-Minecraft-launcher
 npm ci
 npm run start            # 开发模式（Electron + Rust 核心）
@@ -192,7 +164,7 @@ npm run package:linux    # Linux：AppImage
 npm run package:ota      # 只重建 OTA 清单与校验文件
 ```
 
-产物位于 `release/v<版本>/`，包含带版本号的安装包、`latest*.yml`、`latest.json` 与 `SHA256SUMS.txt`。将整个目录上传到同名 GitHub Release（如 `v0.2.1`）即可用于 OTA 更新。
+产物位于 `release/v<版本>/`，包含带版本号的安装包、`latest*.yml`、`latest.json` 与 `SHA256SUMS.txt`。将整个目录上传到同名 GitHub Release（如 `v0.2.3`）即可用于 OTA 更新。
 
 > 安装包会内嵌 Rust 核心，macOS 打包还需要 Apple 工具链，因此 Windows / macOS / Linux 必须分别在对应系统上构建。`electron:build:*` 仍可用于本机快速打包；首次构建会编译全部 Rust 依赖，耗时会明显更长。
 
@@ -201,7 +173,7 @@ npm run package:ota      # 只重建 OTA 清单与校验文件
 
 ```bash
 npm run build                                                        # 类型检查 + 前端构建
-npm test                                                             # 联机健康检查 / P2P 单元测试
+npm test                                                             # 前端、模组匹配、联机与 Electron 测试
 cargo fmt    --manifest-path src-tauri/Cargo.toml -- --check         # 格式
 cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 cargo test   --manifest-path src-tauri/Cargo.toml                    # Rust 单元测试
@@ -212,9 +184,11 @@ cargo run    --manifest-path src-tauri/Cargo.toml --example smoke -- 1.8.9
 
 ### GitHub Actions 一键发布
 
+[打开发布工作流](https://github.com/Polonium-salts/Open-source-Minecraft-launcher/actions/workflows/release.yml)
+
 将工作流和完整源码提交到 GitHub 默认分支。在 **Actions → 一键打包与发布 → Run workflow** 选择待发布分支，保持“发布到 GitHub Releases”勾选并运行。取消勾选时仅生成可下载的构建产物。
 
-- 标签自动取自 `package.json`，例如 `v0.2.2`。发布新版本前请同步 npm 和 Rust 版本及锁文件。也可直接推送同名版本标签触发发布。
+- 标签自动取自 `package.json`，例如 `v0.2.3`。发布新版本前请同步 npm 和 Rust 版本及锁文件。也可直接推送同名版本标签触发发布。
 - Windows x64 生成安装版和便携版，macOS Apple Silicon 生成 DMG 和 ZIP，Linux x64 生成 AppImage。三个平台成功后统一生成 OTA 清单和 SHA256SUMS.txt。
 - 仅发布任务使用 GitHub 自动提供的写入令牌。仓库规则需允许 Actions 创建标签及 Release。已发布的同名版本不会被覆盖。上传中断时可重跑同一提交的失败任务续传草稿。
 - 推送到 main、master 或向其提交 PR 仅构建。默认不提供平台代码签名或 macOS 公证。
@@ -406,12 +380,68 @@ Windows 支持商店 / GDK / UWP 基岩版客户端与 BDS。Linux 支持 Mojang
 当前构建未代码签名，SmartScreen 可能提示未知发布者。请核对下载来源或自行构建；不要从第三方链接绕过安全检查。
 </details>
 
+<details>
+<summary>历史版本更新记录（0.2.1、0.1.9、0.1.4）</summary>
+
+## 🔌 index 0.2.1：插件化与性能提升
+
+### 🧩 Cordis 微内核插件化架构
+
+| 改进项 | 实现方式与收益 |
+| :-- | :-- |
+| **核心服务插件化（DI）** | 渲染进程通过 Cordis 管理设置、主题、通知、后端事件、账户、版本库、版本管理、下载、下载历史、安装队列、安装执行、联机、游戏与扩展。Electron 主进程单独管理原生核心、桌面命令、系统操作、更新、开发者工具和 IPC。 |
+| **扩展 `ForkScope` 隔离** | 每个已启用扩展拥有独立作用域。停用或重载时释放监听器与副作用。扩展无法直接取得主进程的 Cordis 上下文。 |
+| **受控事件桥接（`ctx`）** | 扩展后台脚本在兼容 `launcher.*` 与 `chrome.*` API 之外，可直接通过受控 `ctx.on` / `ctx.effect` 订阅核心生命周期事件（如 `game/launch`、`game/exit`、`settings/change`），卸载时自动解绑。 |
+| **统一通知与 IPC 事件总线** | `BackendService` 将 Electron / Rust 底层事件统一桥接为强类型 Cordis 事件，组件通过 `useCordis` / `useService` / `useCordisEvent` 按需订阅，卸载即自动释放。 |
+
+### ⚡ 性能与体积优化
+
+| 优化维度 | 具体措施与效果 |
+| :-- | :-- |
+| **Astro 7 静态壳 + 轻量 UI 体系** | 从纯 SPA 迁移至 **Astro 7 静态壳 + React 19 Islands**，移除重型 `radix-ui` 依赖，使用 **[cerlui-kit2](https://www.npmjs.com/package/cerlui-kit2)** 的主题、设计令牌和 Web Components。依赖表单、键盘和引用的 React 控件使用同一套令牌。可在设置中切换六种配色。 |
+| **构建期 CSS 兼容降级（零运行时开销）** | 新增 `chromium108CssCompatPlugin`（`src/lib/cssCompat.ts`），在构建期静态转换 Tailwind v4 / CerlUI 的 `oklch()` / `oklab()` / `color-mix()`，兼容 Electron 22（Chromium 108）且不增加任何客户端运行负担。 |
+| **细粒度分块与主题节流** | `astro.config.mjs` 将 `vendor-react`、`vendor-ui`、`vendor-icons` 拆分缓存；`ThemeService` 通过 `requestAnimationFrame` 合并高频主题变更，`SettingsService` 采用 200ms 防抖落盘，避免连续重排与磁盘抖动。 |
+| **Rust 并发下载引擎升级** | 重构 `src-tauri/src/download/` 的分段调度（`segments.rs`）、断点续传（`resume.rs`）、完整性校验（`verify.rs`）与结构化错误分类，提升大文件并发吞吐并在取消时彻底释放句柄与临时分片。 |
+| **Electron IPC 合并与三层裁剪** | 高频 `core:event` 按 16ms 窗口批量合并为 `core:events` 防止日志洪峰卡顿界面；结合 L1 打包裁剪（精简语言包与冗余库）、L2 Fuse 加固与 L3 源码级 GN 裁剪配置压缩体积与内存占用。 |
+
+> [!NOTE]
+> 此前 **0.1.9** 变更分析见 [docs/changelog-0.1.8-0.1.9.md](docs/changelog-0.1.8-0.1.9.md) 与下方 [🐞 0.1.9 修复](#-019-修复)。
+
+## 🐞 0.1.9 修复
+
+> 相对 v0.1.8 共 **48 个文件变更（+6584 / −3800）**。逐条分析见 [docs/changelog-0.1.8-0.1.9.md](docs/changelog-0.1.8-0.1.9.md)。
+
+| 修复的 Bug | 修复方式 |
+| :-- | :-- |
+| 🧹 **取消下载残留缓存** | 取消下载后不再残留 `.minecraft/versions/<版本>`、`.part` / `.part.meta` 及 `libraries/`、`assets/`、`meta/installers/` 下的未完成分片与空目录；中止任务会先等文件句柄释放再清理。**暂停下载不受影响**，断点与校验记录照常保留。 |
+| 🐧 **Linux AppImage 启动 `FATAL abort`** | FUSE 挂载下无法为 `chrome-sandbox` 设置 root+4755 SUID 导致启动崩溃；现打包时将主程序重命名 `.bin` 并生成注入 `--no-sandbox` 的启动包装脚本。 |
+| 🔑 **可执行位丢失无法启动** | 打包产物核心、Java 运行时（`bin/`、`jspawnhelper`）与 EasyTier 联机内核在打包阶段 / 解压完成后 / 启动前三处补 `0o755`；zip/tar 解压恢复 Unix 权限位。 |
+| 🛠 **Linux 编译失败** | 补齐 `bedrock.rs` 中仅限 Windows 代码的 `#[cfg]` 条件编译守卫，Linux 可直接编译。 |
+| 📝 **启动崩溃无迹可循** | 主进程 `uncaughtException` / `unhandledRejection` 捕获并写入用户数据目录 `startup.log`。 |
+| 🖥 **无显卡环境启动异常** | 裁剪冗余 `vulkan-1.dll` / `libvulkan.so.1`，同时保留 `d3dcompiler_47` 与 `vk_swiftshader`，无硬件 GPU 时软件渲染回退可用。 |
+| ⚡ **日志刷屏卡界面** | 高频 `core:event` 按 16ms 窗口合并为 `core:events` 批量下发，下载 / 游戏日志洪峰不再阻塞渲染进程。 |
+| 🚦 **下载失败原因不明 / 单镜像卡住** | `DownloadError` 结构化错误分类，出错有名字；多线程分段 + 镜像源自动回退。 |
+
+## ✨ 0.1.4 更新
+
+| 更新 | 说明 |
+| :-- | :-- |
+| 🧩 **扩展系统** | 支持启动器原生扩展（JavaScript + Rust/WASM）与 Chrome Manifest V2 / V3 扩展；安装 `.zip` / `.crx` / 已解压目录，可启停、导出、卸载。 |
+| 🌍 **中英双语** | 界面可在简体中文与 English 之间即时切换，设置会持久保存。 |
+| 🌐 **联机双模式** | 默认纯 IPv6 P2P 直连；没有公网 IPv6 时可切换公益节点模式，由 EasyTier 协助节点打洞与多线路中继。 |
+| 📦 **房间资源克隆** | 访客可以按房主的游戏版本与资源清单，一键克隆模组、光影与数据包，减少「进得去但进不了世界」的版本差异。 |
+| ⬆️ **OTA 自动更新** | 在设置中检查 GitHub Releases、查看更新说明、下载并安装更新；Windows 单文件 / 安装包与 Linux AppImage 可自动替换，macOS 打开 DMG 完成安装。 |
+| 🖥️ **跨平台补全** | Linux 支持 Mojang 官方 `bin-linux` BDS 服务端；macOS 可接管已安装的 MCPELauncher 客户端，Java 版与联机覆盖三平台。 |
+| 🎨 **版本级个性化** | 每个版本可设置独立图标、分类、别名、描述并加入收藏夹。 |
+
+</details>
+
 ## ⚠️ 已知限制
 
 - **扩展不是安全沙箱**：只安装可信扩展；Chrome 扩展仅兼容常用 API 子集，没有 content script、tabs、网络拦截等网页能力。
 - **纯 P2P 依赖公网 IPv6**：公益节点模式需要第三方 EasyTier 节点，节点可用性与线路质量不由本项目保证。
 - **macOS / Linux 未完整真机回归**：Java 版、EasyTier 与 Linux BDS 已实现；macOS 无官方 BDS，Linux BDS 仅官方 `bin-linux`（Ubuntu x86_64）。
-- **预编译包可能滞后**：GitHub Releases 的版本可能落后于仓库 `index 0.2.2` 代码。
+- **预编译包可能滞后**：GitHub Releases 的版本可能落后于仓库 `index 0.2.3` 代码。
 - **未代码签名**：Windows / macOS 可能提示未知发布者或无法验证开发者。
 - **PCL2 主页为部分兼容**：无法还原的 XAML 元素会在主页标题旁标记，未支持的动作会提示「暂不支持」。
 
@@ -422,7 +452,7 @@ flowchart LR
     A["🍴 Fork"] --> B["🌿 feat/xxx 分支"] --> C["✅ build + test"] --> D["📬 Pull Request"]
 ```
 
-欢迎 [提交 Issue](https://github.com/Cerlesse-studio/Open-source-Minecraft-launcher/issues) 或 PR；界面改动请附截图，行为变更请同步更新 README、官网或相关文档。
+欢迎 [提交 Issue](https://github.com/Polonium-salts/Open-source-Minecraft-launcher/issues) 或 PR；界面改动请附截图，行为变更请同步更新 README、官网或相关文档。
 
 ## 💖 致谢
 

@@ -144,6 +144,32 @@ async fn dispatch(app: AppHandle, command: &str, args: Value) -> Result<Value, S
             )
             .await?,
         ),
+        "mod_inventory" => {
+            let root: String = argument(&args, "root")?;
+            let id: String = argument(&args, "versionId")?;
+            let isolation: Option<String> = argument(&args, "isolation")?;
+            crate::minecraft::safe_version_id(&id)?;
+            let dir = crate::minecraft::resolve_java_game_dir(
+                std::path::Path::new(&root), &id, isolation.as_deref(),
+            ).join("mods");
+            let mut files = Vec::new();
+            let mut entries = match tokio::fs::read_dir(dir).await {
+                Ok(entries) => entries,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return to_value(files),
+                Err(e) => return Err(e.to_string()),
+            };
+            while let Some(entry) = entries.next_entry().await.map_err(|e| e.to_string())? {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                let lower = name.to_ascii_lowercase();
+                if ![".jar", ".jar.disabled", ".jar.dis"].iter().any(|s| lower.ends_with(s))
+                    || !entry.file_type().await.map_err(|e| e.to_string())?.is_file() {
+                    continue;
+                }
+                let sha1 = crate::download::sha1_file(&entry.path()).await?;
+                files.push(json!({"name":name,"sha1":sha1,"enabled":lower.ends_with(".jar")}));
+            }
+            to_value(files)
+        }
         "get_pinned_version" => to_value(crate::content::pinned_version(
             argument(&args, "projectId")?, argument(&args, "versionId")?,
         ).await?),

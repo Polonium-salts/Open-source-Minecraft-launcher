@@ -1,7 +1,7 @@
 {
   "name": "open-source-minecraft-launcher",
   "private": true,
-  "version": "0.2.2",
+  "version": "0.2.3",
   "license": "GPL-3.0-or-later",
   "type": "module",
   "sideEffects": [
@@ -12,7 +12,7 @@
     "dev": "astro dev",
     "build": "astro sync && tsc && astro build",
     "preview": "astro preview",
-    "test": "node --test src/lib/multiplayerHealth.test.ts src/lib/multiplayerP2p.test.ts src/lib/format.test.ts src/lib/modTarget.test.ts src/lib/autoVersion.test.ts src/lib/cssCompat.test.ts src/core/cordis.test.ts electron/kernel.test.cjs electron/storage.test.cjs",
+    "test": "node --test src/lib/multiplayerHealth.test.ts src/lib/multiplayerP2p.test.ts src/lib/format.test.ts src/lib/modTarget.test.ts src/lib/modPlan.test.ts src/lib/autoVersion.test.ts src/lib/cssCompat.test.ts src/core/cordis.test.ts electron/kernel.test.cjs electron/storage.test.cjs",
     "core:dev": "cargo build --manifest-path src-tauri/Cargo.toml",
     "core:build": "cargo build --release --manifest-path src-tauri/Cargo.toml",
     "start": "npm run core:dev && node electron/dev.cjs",

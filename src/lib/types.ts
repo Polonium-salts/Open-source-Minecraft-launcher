@@ -234,6 +234,7 @@ export interface ContentFile {
 }
 
 export interface ContentVersionItem {
+  projectId?: string | null;
   dependencies?: {
     project_id: string | null;
     version_id: string | null;

@@ -212,6 +212,8 @@ pub struct ContentFile {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ContentVersionItem {
+    #[serde(default)]
+    pub project_id: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dependencies: Vec<ModDependency>,
     pub id: String,
@@ -855,6 +857,7 @@ struct ModrinthRawHashes {
 
 fn content_version(v: ModrinthRawVersion) -> ContentVersionItem {
     ContentVersionItem {
+        project_id: Some(v.project_id),
         dependencies: v.dependencies.into_iter().filter(|dep| {
             matches!(dep.dependency_type.as_str(), "required" | "optional")
                 && (dep.project_id.is_some() || dep.version_id.is_some())
@@ -887,7 +890,7 @@ pub async fn pinned_version(project: String, id: String) -> Result<ContentVersio
     let url = format!("https://api.modrinth.com/v2/version/{id}");
     let raw: ModrinthRawVersion = net::fetch_json(&url, Duration::from_secs(30), 2)
         .await.map_err(|e| format!("无法获取指定依赖版本 {id}：{e}"))?;
-    if raw.project_id != project || raw.id != id {
+    if (!project.is_empty() && raw.project_id != project) || raw.id != id {
         return Err("指定版本与依赖项目不匹配".into());
     }
     Ok(content_version(raw))
@@ -1734,6 +1737,19 @@ pub async fn download_content_file(
     }
 
     let dest = target_dir.join(&filename);
+    if request.project_type == "mod" {
+        for suffix in [".disabled", ".dis"] {
+            if target_dir.join(format!("{filename}{suffix}")).exists() {
+                return Err(format!("{filename} 已停用，请先在模组管理中处理"));
+            }
+        }
+        if dest.exists() {
+            let hash = download::sha1_file(&dest).await?;
+            if !request.sha1.as_deref().is_some_and(|v| v.eq_ignore_ascii_case(&hash)) {
+                return Err(format!("同名文件内容不同，已保留原文件：{filename}"));
+            }
+        }
+    }
 
     let mut last_emit = Instant::now();
     let mut last_bytes = 0u64;

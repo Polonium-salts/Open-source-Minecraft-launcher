@@ -339,7 +339,15 @@ export async function downloadContentFile(
   request: DownloadContentRequest,
 ): Promise<DownloadContentResult> {
   if (!isDesktop) return (await loadDemo()).demoDownloadContentFile(request);
-  return invoke<DownloadContentResult>("download_content_file", { request });
+  const result = await invoke<DownloadContentResult & {
+    file_path: string; instance_id?: string; auto_matched?: boolean;
+  }>("download_content_file", { request });
+  return {
+    ...result,
+    filePath: result.filePath ?? result.file_path,
+    instanceId: result.instanceId ?? result.instance_id,
+    autoMatched: result.autoMatched ?? result.auto_matched,
+  };
 }
 
 export async function installVersion(

@@ -842,7 +842,7 @@ function JavaModManagerPanel({
   };
 
   const handleBatchToggleAll = async (enable: boolean) => {
-    const targets = mods.filter((m) => m.enabled !== enable);
+    const targets = filteredMods.filter((m) => m.enabled !== enable);
     if (targets.length === 0) return;
     setLoading(true);
     try {
@@ -851,11 +851,12 @@ function JavaModManagerPanel({
       }
       onNotify?.(
         "success",
-        enable ? "已全部启用模组" : "已全部停用模组",
+        enable ? "已启用所选范围内的模组" : "已停用所选范围内的模组",
         `共处理 ${targets.length} 个模组`,
       );
       await loadMods();
     } catch (e) {
+      await loadMods();
       onNotify?.("error", "批量操作失败", String(e));
     } finally {
       setLoading(false);
@@ -866,22 +867,40 @@ function JavaModManagerPanel({
   const disabledCount = mods.length - enabledCount;
   const totalSize = useMemo(() => mods.reduce((sum, m) => sum + m.size, 0), [mods]);
 
+  const [order, setOrder] = useState("default");
+  const duplicates = useMemo(() => {
+    const seen = new Set<string>();
+    const ids = new Set<string>();
+    for (const mod of mods) {
+      if (!mod.id || !mod.enabled) continue;
+      if (seen.has(mod.id)) ids.add(mod.id);
+      seen.add(mod.id);
+    }
+    return ids;
+  }, [mods]);
+
   const filteredMods = useMemo(() => {
     const needle = query.trim().toLowerCase();
-    return mods.filter((m) => {
+    const list = mods.filter((m) => {
       if (statusFilter === "enabled" && !m.enabled) return false;
       if (statusFilter === "disabled" && m.enabled) return false;
       if (needle) {
         return (
           m.name.toLowerCase().includes(needle) ||
           m.fileName.toLowerCase().includes(needle) ||
+          m.version?.toLowerCase().includes(needle) ||
+          m.modLoader?.toLowerCase().includes(needle) ||
           (m.id && m.id.toLowerCase().includes(needle)) ||
           (m.description && m.description.toLowerCase().includes(needle))
         );
       }
       return true;
     });
-  }, [mods, query, statusFilter]);
+    if (order === "size") return list.sort((a,b) => b.size - a.size);
+    if (order === "name") return list.sort((a,b) => a.name.localeCompare(b.name));
+    if (order === "duplicates") return list.filter(m => m.enabled && duplicates.has(m.id));
+    return list;
+  }, [mods, query, statusFilter, order, duplicates]);
 
   const loaderDisplay =
     installedVersion?.loader ||
@@ -980,6 +999,17 @@ function JavaModManagerPanel({
           </div>
         </CardHeader>
 
+        <div className="flex flex-wrap items-center gap-3 px-5 pt-3 text-xs">
+          <select aria-label="模组排序与重复检查" className="rounded-md border border-border bg-card p-2"
+            value={order} onChange={e => setOrder(e.target.value)}>
+            <option value="default">默认排序</option>
+            <option value="name">按名称排序</option>
+            <option value="size">文件从大到小</option>
+            <option value="duplicates">仅看重复启用</option>
+          </select>
+          <span>{filteredMods.length} 个结果 · {formatBytes(filteredMods.reduce((n,m) => n + m.size, 0))}</span>
+          {duplicates.size > 0 && <span className="text-destructive">{duplicates.size} 组重复 ID，请仅保留一个启用版本</span>}
+        </div>
         {/* Filter and Search Bar */}
         <CardContent className="px-5 py-3">
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -987,7 +1017,7 @@ function JavaModManagerPanel({
               <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
               <input
                 type="text"
-                placeholder="搜索模组名称、文件名或描述…"
+                placeholder="搜索名称、版本、加载器或文件名…"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 className="h-8 w-full rounded-md border border-border/60 bg-background/50 pl-8 pr-3 text-xs text-foreground placeholder:text-muted-foreground focus:border-primary/50 focus:outline-none"
@@ -1039,18 +1069,18 @@ function JavaModManagerPanel({
                 size="sm"
                 className="h-7 text-[10.5px] text-muted-foreground hover:text-foreground"
                 onClick={() => void handleBatchToggleAll(true)}
-                disabled={loading || enabledCount === mods.length}
+                disabled={loading || !filteredMods.some(m => !m.enabled)}
               >
-                全部启用
+                启用当前结果
               </Button>
               <Button
                 variant="ghost"
                 size="sm"
                 className="h-7 text-[10.5px] text-muted-foreground hover:text-foreground"
                 onClick={() => void handleBatchToggleAll(false)}
-                disabled={loading || disabledCount === mods.length}
+                disabled={loading || !filteredMods.some(m => m.enabled)}
               >
-                全部停用
+                停用当前结果
               </Button>
             </div>
           </div>
@@ -1146,6 +1176,7 @@ function JavaModManagerPanel({
                       >
                         {mod.name}
                       </h3>
+                      {mod.enabled && duplicates.has(mod.id) && <Badge variant="outline">重复 ID · {mod.id}</Badge>}
                       {mod.version ? (
                         <span className="shrink-0 rounded border border-border/50 bg-muted/25 px-1 font-mono text-[9.5px] leading-4 text-muted-foreground">
                           v{mod.version}

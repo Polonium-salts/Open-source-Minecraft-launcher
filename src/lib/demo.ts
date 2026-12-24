@@ -160,7 +160,7 @@ export function demoSystemInfo(): SystemInfo {
     arch: "x86_64",
     javaInstalls: javaInstalls.map((java) => ({ ...java })),
     gameRunning,
-    launcherVersion: "index 0.2.2",
+    launcherVersion: "index 0.2.3",
   };
 }
 
@@ -1139,7 +1139,7 @@ export async function demoGetContentVersions(
     ];
   }
 
-  const gv = gameVersion && gameVersion !== "all" ? gameVersion : "1.21.4";
+  const gv = gameVersion && gameVersion !== "all" ? gameVersion : "1.21.8";
 
   if (projectId.startsWith("cfw:")) {
     return [

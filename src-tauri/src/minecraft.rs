@@ -6103,6 +6103,9 @@ pub fn toggle_java_mod(
 
             let new_path = dir.join(&new_name);
             if new_path != target {
+                if new_path.exists() {
+                    return Err(format!("目标文件已存在，已保留原文件：{new_name}"));
+                }
                 std::fs::rename(&target, &new_path)
                     .map_err(|e| format!("重命名模组文件失败: {e}"))?;
             }
@@ -6146,6 +6149,11 @@ pub fn install_java_mod_file(
     std::fs::create_dir_all(&target_dir).map_err(|e| format!("创建模组目录失败: {e}"))?;
 
     let dest = target_dir.join(&file_name);
+    if dest.exists() || target_dir.join(format!("{file_name}.disabled")).exists()
+        || target_dir.join(format!("{file_name}.dis")).exists()
+    {
+        return Err(format!("目标实例已有同名模组，已保留原文件：{file_name}"));
+    }
     std::fs::copy(src_path, &dest).map_err(|e| format!("复制模组文件失败: {e}"))?;
 
     Ok(format!("已成功安装模组: {file_name}"))
