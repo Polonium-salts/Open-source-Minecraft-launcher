@@ -13,6 +13,7 @@
 use crate::bridge::{AppHandle, State};
 use crate::download;
 use crate::net;
+use futures_util::{stream, StreamExt};
 use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
 use std::collections::HashMap;
@@ -1883,7 +1884,7 @@ fn scan_room_datapacks(root: &Path, version_id: &str, isolation: Option<&str>) -
                 continue;
             }
             let size = entry.metadata().map(|meta| meta.len()).unwrap_or(0);
-            let relative_path = room_relative_path(root, &path);
+            let relative_path = room_relative_path(&game_dir, &path);
             if relative_path.is_empty() {
                 continue;
             }
@@ -1916,130 +1917,97 @@ fn scan_room_version_files(
         return items;
     }
 
-    // 1. 递归扫描 versions/<version_id> 目录下的所有文件
-    // 排除 saves/logs/crash-reports/mods/shaderpacks/resourcepacks/datapacks/natives
-    let mut stack = vec![version_dir.clone()];
-    while let Some(current_dir) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&current_dir) else {
+    use crate::storage::paths::{shared_libraries_dir, shared_versions_dir};
+    let versions = shared_versions_dir(root);
+    let libraries = shared_libraries_dir(root);
+    let game_dir = crate::minecraft::resolve_java_game_dir(root, version_id, isolation);
+    let mut seen = std::collections::HashSet::new();
+    let mut add = |base: &Path, path: &Path, prefix: &str| {
+        let Ok(meta) = path.symlink_metadata() else {
+            return;
+        };
+        if !meta.is_file() {
+            return;
+        }
+        let rel = room_relative_path(base, path);
+        let name = format!("{prefix}{rel}");
+        if rel.is_empty() || safe_room_download_path(&name).is_none() || !seen.insert(name.clone())
+        {
+            return;
+        }
+        items.push(room_resource_item(
+            name.clone(),
+            path.file_name().unwrap().to_string_lossy().into_owned(),
+            true,
+            meta.len(),
+            name,
+        ));
+    };
+
+    // A loader profile may inherit its client JAR and libraries from vanilla.
+    // Follow only the referenced profiles, never another instance's private files.
+    let mut pending = vec![version_id.to_owned()];
+    let mut visited = std::collections::HashSet::new();
+    while let Some(id) = pending.pop() {
+        if !safe_version_id(&id) || !visited.insert(id.clone()) || visited.len() > 16 {
+            continue;
+        }
+        let dir = versions.join(&id);
+        let json = dir.join(format!("{id}.json"));
+        add(&versions, &json, "versions/");
+        add(&versions, &dir.join(format!("{id}.jar")), "versions/");
+        let Some(detail) = std::fs::read(&json).ok().and_then(|bytes| {
+            serde_json::from_slice::<crate::minecraft::VersionDetail>(&bytes).ok()
+        }) else {
+            continue;
+        };
+        let clean = crate::minecraft::resolve_clean_mc_version(&detail);
+        if let Some(parent) = detail.inherits_from.as_ref().or(detail.mc_version.as_ref()) {
+            pending.push(parent.clone());
+        } else if !dir.join(format!("{id}.jar")).is_file() && clean != id {
+            pending.push(clean.clone());
+        }
+        if safe_version_id(&clean) {
+            add(&versions, &dir.join(format!("{clean}.jar")), "versions/");
+        }
+        for path in crate::minecraft::room_library_paths(root, &detail) {
+            add(&libraries, &path, "libraries/");
+        }
+        if let (Some(loader), Some(ver)) = crate::minecraft::detect_loader(&detail) {
+            let ver = ver.strip_prefix(&format!("{clean}-")).unwrap_or(&ver);
+            let rel = match loader.as_str() {
+                "neoforge" => format!("net/neoforged/neoforge/{ver}/neoforge-{ver}-client.jar"),
+                "forge" => {
+                    format!("net/minecraftforge/forge/{clean}-{ver}/forge-{clean}-{ver}-client.jar")
+                }
+                _ => continue,
+            };
+            add(&libraries, &libraries.join(rel), "libraries/");
+        }
+    }
+
+    let mut stack = vec![game_dir.join("config"), game_dir.join("defaultconfigs")];
+    while let Some(dir) = stack.pop() {
+        if dir.is_symlink() {
+            continue;
+        }
+        let Ok(entries) = std::fs::read_dir(dir) else {
             continue;
         };
         for entry in entries.flatten() {
-            let path = entry.path();
-            let file_name = entry.file_name().to_string_lossy().to_string();
-            if file_name.starts_with('.') {
+            if entry.file_name().to_string_lossy().starts_with('.') {
                 continue;
             }
-            if path.is_dir() {
-                let name_lower = file_name.to_lowercase();
-                if name_lower == "saves"
-                    || name_lower == "logs"
-                    || name_lower == "crash-reports"
-                    || name_lower == "mods"
-                    || name_lower == "shaderpacks"
-                    || name_lower == "resourcepacks"
-                    || name_lower == "datapacks"
-                    || name_lower.ends_with("-natives")
-                    || name_lower == "natives"
-                    || name_lower == ".fabric"
-                    || name_lower == ".quilt"
-                {
-                    continue;
-                }
-                stack.push(path);
-            } else if path.is_file() {
-                let fn_lower = file_name.to_lowercase();
-                if fn_lower == "usercache.json" || fn_lower == "usernamecache.json" {
-                    continue;
-                }
-                let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
-                let relative_path = room_relative_path(root, &path);
-                if !relative_path.is_empty() {
-                    items.push(room_resource_item(
-                        relative_path.clone(),
-                        file_name,
-                        true,
-                        size,
-                        relative_path,
-                    ));
-                }
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if kind.is_dir() {
+                stack.push(entry.path());
+            } else if kind.is_file() {
+                add(&game_dir, &entry.path(), "");
             }
         }
     }
-
-    // 2. 若未使用版本隔离，扫描根目录的 config 与 defaultconfigs
-    let game_dir = crate::minecraft::resolve_java_game_dir(root, version_id, isolation);
-    if game_dir != version_dir {
-        for sub in &["config", "defaultconfigs"] {
-            let sub_dir = game_dir.join(sub);
-            if sub_dir.is_dir() {
-                let mut sub_stack = vec![sub_dir];
-                while let Some(cd) = sub_stack.pop() {
-                    let Ok(entries) = std::fs::read_dir(&cd) else {
-                        continue;
-                    };
-                    for entry in entries.flatten() {
-                        let path = entry.path();
-                        let fn_str = entry.file_name().to_string_lossy().to_string();
-                        if fn_str.starts_with('.') {
-                            continue;
-                        }
-                        if path.is_dir() {
-                            sub_stack.push(path);
-                        } else if path.is_file() {
-                            let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
-                            let relative_path = room_relative_path(root, &path);
-                            if !relative_path.is_empty() {
-                                items.push(room_resource_item(
-                                    relative_path.clone(),
-                                    fn_str,
-                                    true,
-                                    size,
-                                    relative_path,
-                                ));
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    // 3. 包含 libraries/ 下的模组核心（例如已构建好的 Forge/NeoForge client.jar）
-    let json_path = version_dir.join(format!("{version_id}.json"));
-    if let Ok(text) = std::fs::read_to_string(&json_path) {
-        if let Ok(detail) = serde_json::from_str::<crate::minecraft::VersionDetail>(&text) {
-            let (loader, loader_ver) = crate::minecraft::detect_loader(&detail);
-            let clean_mc = crate::minecraft::resolve_clean_mc_version(&detail);
-            if let (Some(l), Some(lv)) = (loader, loader_ver) {
-                if l == "forge" || l == "neoforge" {
-                    let clean_loader_ver = lv
-                        .strip_prefix(&format!("{clean_mc}-"))
-                        .unwrap_or(&lv);
-                    let client_rel_path = if l == "neoforge" {
-                        format!("libraries/net/neoforged/neoforge/{clean_loader_ver}/neoforge-{clean_loader_ver}-client.jar")
-                    } else {
-                        format!("libraries/net/minecraftforge/forge/{clean_mc}-{clean_loader_ver}/forge-{clean_mc}-{clean_loader_ver}-client.jar")
-                    };
-                    let client_jar_path = root.join(&client_rel_path);
-                    if client_jar_path.is_file() {
-                        let size = client_jar_path.metadata().map(|m| m.len()).unwrap_or(0);
-                        items.push(room_resource_item(
-                            client_rel_path.clone(),
-                            client_jar_path
-                                .file_name()
-                                .unwrap_or_default()
-                                .to_string_lossy()
-                                .to_string(),
-                            true,
-                            size,
-                            client_rel_path,
-                        ));
-                    }
-                }
-            }
-        }
-    }
-
     sort_resource_items(&mut items);
     items
 }
@@ -2095,14 +2063,14 @@ fn room_version_info(root: &Path, version_id: &str) -> RoomVersionInfo {
     }
 }
 
-/// 给可下载的文件分配随机 ID，并生成 `fileId -> 真实路径` 映射。
+/// 给可下载的文件分配稳定 ID，并生成 `fileId -> 真实路径` 映射。
 /// 目录型光影包没有单个文件可传，保持 `fileId` 为空，由界面提示。
 fn attach_room_file_ids(
     root: &Path,
+    game_dir: &Path,
     resources: &mut RoomResources,
 ) -> HashMap<String, PathBuf> {
     let mut files = HashMap::new();
-    let mut next_id = 0usize;
     for item in resources
         .version_files
         .iter_mut()
@@ -2113,13 +2081,18 @@ fn attach_room_file_ids(
         if item.relative_path.is_empty() {
             continue;
         }
-        let path = root.join(&item.relative_path);
-        if !path.is_file() {
+        let Some(path) =
+            room_destination(root, game_dir, &resources.version_id, &item.relative_path)
+        else {
+            continue;
+        };
+        if !path.is_file() || room_crosses_link(root, game_dir, &path) {
             item.file_id.clear();
             continue;
         }
-        next_id += 1;
-        let file_id = format!("f{next_id}");
+        // Refreshing the manifest must not redirect an in-flight ID to another mod.
+        let digest = format!("{:x}", Sha1::digest(item.relative_path.as_bytes()));
+        let file_id = format!("f{}", &digest[..24]);
         item.file_id = file_id.clone();
         files.insert(file_id, path);
     }
@@ -2132,8 +2105,8 @@ fn scan_room_resources(root: &Path, version_id: &str, isolation: Option<&str>) -
     let game_dir = crate::minecraft::resolve_java_game_dir(root, version_id, isolation);
     RoomResources {
         version_id: version_id.to_string(),
-        mods: scan_room_mods(root, &game_dir),
-        shaders: scan_room_shaders(root, &game_dir),
+        mods: scan_room_mods(&game_dir, &game_dir),
+        shaders: scan_room_shaders(&game_dir, &game_dir),
         resource_packs: scan_room_resource_packs(root, version_id, isolation),
         datapacks: scan_room_datapacks(root, version_id, isolation),
         version_files: scan_room_version_files(root, version_id, isolation),
@@ -2152,32 +2125,39 @@ async fn write_room_response(socket: &mut TcpStream, status: &str, content_type:
     let _ = socket.shutdown().await;
 }
 
-async fn write_room_file(socket: &mut TcpStream, path: &Path) {
-    let Ok(metadata) = tokio::fs::metadata(path).await else {
+async fn write_room_file(
+    socket: &mut TcpStream,
+    path: &Path,
+    reuse: bool,
+    validator: Option<&str>,
+) -> bool {
+    let Ok(file) = tokio::fs::File::open(path).await else {
         write_room_response(socket, "404 Not Found", "text/plain", "file not found").await;
-        return;
+        return false;
     };
-    if !metadata.is_file() {
-        write_room_response(socket, "404 Not Found", "text/plain", "file not found").await;
-        return;
+    let Ok(meta) = file.metadata().await else {
+        return false;
+    };
+    let connection = if reuse { "keep-alive" } else { "close" };
+    let size = meta.len();
+    if let Some(tag) = validator {
+        if download::sha1_file(path).await.as_deref() == Ok(tag) {
+            let reply = format!("HTTP/1.1 304 Not Modified\r\nConnection: {connection}\r\n\r\n");
+            return socket.write_all(reply.as_bytes()).await.is_ok() && reuse;
+        }
     }
-    let Ok(mut file) = tokio::fs::File::open(path).await else {
-        write_room_response(socket, "404 Not Found", "text/plain", "file not found").await;
-        return;
-    };
     let header = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        metadata.len()
+        "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nCache-Control: no-store\r\nContent-Length: {size}\r\nConnection: {connection}\r\n\r\n"
     );
     if socket.write_all(header.as_bytes()).await.is_err() {
-        return;
+        return false;
     }
-    let _ = tokio::io::copy(&mut file, socket).await;
-    let _ = socket.shutdown().await;
+    let mut reader = BufReader::with_capacity(256 * 1024, file.take(size));
+    matches!(tokio::io::copy_buf(&mut reader, socket).await, Ok(n) if n == size) && reuse
 }
 
 /// 只接受 `GET /room.json?key=<token>` 和 `GET /file?key=<token>&id=<fileId>`，
-/// 其余请求一律 403/404。文件只能通过房主生成的随机 ID 取，不能传路径。
+/// 其余请求一律 403/404。文件只能通过房主生成的文件 ID 取，不能传路径。
 async fn serve_room_resources(
     listener: TcpListener,
     token: String,
@@ -2189,90 +2169,110 @@ async fn serve_room_resources(
             Err(_) => break,
         };
         let token = token.clone();
-        let snapshot = snapshot.clone();
+        let snapshot = Arc::downgrade(&snapshot);
         tokio::spawn(async move {
-            let mut request = Vec::new();
-            let mut chunk = [0u8; 1024];
+            let _ = socket.set_nodelay(true);
+            let mut idle = Duration::from_secs(3);
             loop {
-                match tokio::time::timeout(Duration::from_secs(3), socket.read(&mut chunk)).await {
-                    Ok(Ok(0)) | Err(_) | Ok(Err(_)) => return,
-                    Ok(Ok(size)) => {
-                        request.extend_from_slice(&chunk[..size]);
-                        if request.windows(4).any(|window| window == b"\r\n\r\n")
-                            || request.len() >= 8192
-                        {
-                            break;
+                let mut request = Vec::new();
+                let mut chunk = [0u8; 1024];
+                loop {
+                    match tokio::time::timeout(idle, socket.read(&mut chunk)).await {
+                        Ok(Ok(0)) | Err(_) | Ok(Err(_)) => return,
+                        Ok(Ok(size)) => {
+                            request.extend_from_slice(&chunk[..size]);
+                            if request.windows(4).any(|window| window == b"\r\n\r\n")
+                                || request.len() >= 8192
+                            {
+                                break;
+                            }
                         }
                     }
                 }
-            }
 
-            let head_raw = String::from_utf8_lossy(&request);
-            let head = head_raw.lines().next().unwrap_or("");
-            let mut parts = head.split_whitespace();
-            let method = parts.next().unwrap_or("");
-            let target = parts.next().unwrap_or("");
-            if method != "GET" {
-                write_room_response(
-                    &mut socket,
-                    "405 Method Not Allowed",
-                    "text/plain",
-                    "method",
-                )
-                .await;
-                return;
-            }
-            let (path_only, query) = target.split_once('?').unwrap_or((target, ""));
-            if path_only != "/room.json" && path_only != "/file" {
-                write_room_response(&mut socket, "404 Not Found", "text/plain", "not found").await;
-                return;
-            }
-            let mut file_id = "";
-            let mut authorized = false;
-            for pair in query.split('&') {
-                let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
-                if key == "key" && value == token {
-                    authorized = true;
-                } else if key == "id" {
-                    file_id = value;
+                let head_raw = String::from_utf8_lossy(&request);
+                let head = head_raw.lines().next().unwrap_or("");
+                let mut parts = head.split_whitespace();
+                let method = parts.next().unwrap_or("");
+                let target = parts.next().unwrap_or("");
+                if method != "GET" {
+                    write_room_response(
+                        &mut socket,
+                        "405 Method Not Allowed",
+                        "text/plain",
+                        "method",
+                    )
+                    .await;
+                    return;
                 }
-            }
-            if !authorized {
-                write_room_response(&mut socket, "403 Forbidden", "text/plain", "forbidden").await;
-                return;
-            }
-
-            let (manifest_body, file_path) = {
-                let snapshot = snapshot
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                if path_only == "/room.json" {
-                    (Some(snapshot.manifest.clone()), None)
-                } else {
-                    let path = if file_id.is_empty() {
-                        None
-                    } else {
-                        snapshot.files.get(file_id).cloned()
-                    };
-                    (None, path)
-                }
-            };
-            if let Some(body) = manifest_body {
-                write_room_response(
-                    &mut socket,
-                    "200 OK",
-                    "application/json; charset=utf-8",
-                    &body,
-                )
-                .await;
-                return;
-            }
-            match file_path {
-                Some(path) => write_room_file(&mut socket, &path).await,
-                None => {
+                let (path_only, query) = target.split_once('?').unwrap_or((target, ""));
+                if path_only != "/room.json" && path_only != "/file" {
                     write_room_response(&mut socket, "404 Not Found", "text/plain", "not found")
-                        .await
+                        .await;
+                    return;
                 }
+                let mut file_id = "";
+                let mut authorized = false;
+                for pair in query.split('&') {
+                    let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+                    if key == "key" && value == token {
+                        authorized = true;
+                    } else if key == "id" {
+                        file_id = value;
+                    }
+                }
+                if !authorized {
+                    write_room_response(&mut socket, "403 Forbidden", "text/plain", "forbidden")
+                        .await;
+                    return;
+                }
+
+                let (manifest_body, file_path) = {
+                    let Some(snapshot) = snapshot.upgrade() else {
+                        return;
+                    };
+                    let snapshot = snapshot
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    if path_only == "/room.json" {
+                        (Some(snapshot.manifest.clone()), None)
+                    } else {
+                        let path = if file_id.is_empty() {
+                            None
+                        } else {
+                            snapshot.files.get(file_id).cloned()
+                        };
+                        (None, path)
+                    }
+                };
+                if let Some(body) = manifest_body {
+                    write_room_response(
+                        &mut socket,
+                        "200 OK",
+                        "application/json; charset=utf-8",
+                        &body,
+                    )
+                    .await;
+                    return;
+                }
+                let Some(path) = file_path else {
+                    write_room_response(&mut socket, "404 Not Found", "text/plain", "not found")
+                        .await;
+                    return;
+                };
+                let reuse = head_raw
+                    .lines()
+                    .any(|line| line.eq_ignore_ascii_case("Connection: keep-alive"));
+                let validator = head_raw
+                    .lines()
+                    .find_map(|line| line.strip_prefix("If-None-Match: "))
+                    .map(|value| value.trim_matches('"'))
+                    .filter(|tag| tag.len() == 40);
+                if !write_room_file(&mut socket, &path, reuse, validator).await {
+                    return;
+                }
+                // Authenticated guests may wait for disk writes or a download slot.
+                idle = Duration::from_secs(30);
             }
         });
     }
@@ -2316,8 +2316,9 @@ pub async fn start_room_resources(
     .map_err(|error| format!("读取房间资源失败: {error}"))?;
     // 只输 IPv6 的访客不知道局域网端口，靠清单里的这一项认出来。
     resources.host_port = host_port.filter(|port| *port > 0);
-    // 清单只带随机 fileId，真实路径留在本机的映射表里。
-    let files = attach_room_file_ids(&root_path, &mut resources);
+    // 清单只带逻辑路径和 fileId，真实路径留在本机的映射表里。
+    let game_dir = crate::minecraft::resolve_java_game_dir(&root_path, &version_id, isolation.as_deref());
+    let files = attach_room_file_ids(&root_path, &game_dir, &mut resources);
     let manifest_text = serde_json::to_string(&resources)
         .map_err(|error| format!("生成房间资源清单失败: {error}"))?;
 
@@ -2518,7 +2519,7 @@ fn valid_room_file_id(value: &str) -> bool {
 /// 访客收到的相对路径来自房主，不能直接 join。只允许资源实际所在的几个
 /// 顶层目录，并拒绝 `..`、盘符和绝对路径。
 fn safe_room_download_path(value: &str) -> Option<PathBuf> {
-    let value = value.trim().replace('\\', "/");
+    let value = value.replace('\\', "/");
     if value.is_empty() || value.len() > 512 || value.starts_with('/') || value.contains(':') {
         return None;
     }
@@ -2540,7 +2541,7 @@ fn safe_room_download_path(value: &str) -> Option<PathBuf> {
     }
     let mut path = PathBuf::from(first);
     for part in parts {
-        if part.is_empty() || part == "." || part == ".." || part.contains('\0') {
+        if part.is_empty() || part.ends_with(['.', ' ']) || part.contains('\0') {
             return None;
         }
         path.push(part);
@@ -2548,7 +2549,74 @@ fn safe_room_download_path(value: &str) -> Option<PathBuf> {
     Some(path)
 }
 
+fn room_crosses_link(root: &Path, game: &Path, path: &Path) -> bool {
+    let base = if path.starts_with(root) { root } else { game };
+    if !path.starts_with(base) {
+        return true;
+    }
+    path.ancestors()
+        .take_while(|p| *p != base)
+        .any(Path::is_symlink)
+}
+
+/// Translate both legacy host layouts and portable manifest paths. Only local
+/// settings choose the physical instance, never a remote absolute directory.
+fn room_destination(root: &Path, game: &Path, id: &str, raw: &str) -> Option<PathBuf> {
+    use crate::storage::paths::{shared_libraries_dir, shared_versions_dir};
+    let normalized = raw.replace('\\', "/");
+    let mut value = normalized.as_str();
+    if let Some(shared) = value.strip_prefix("shared/") {
+        if !shared.starts_with("versions/") && !shared.starts_with("libraries/") {
+            return None;
+        }
+        value = shared;
+    }
+    if let Some(instance) = value.strip_prefix("instances/") {
+        let (instance_id, tail) = instance.split_once('/')?;
+        if !safe_version_id(instance_id)
+            || tail.starts_with("versions/")
+            || tail.starts_with("libraries/")
+        {
+            return None;
+        }
+        value = tail;
+    }
+    let safe = safe_room_download_path(value)?;
+    // The download engine reserves this suffix for atomic writes.
+    if value.to_ascii_lowercase().ends_with(".part") {
+        return None;
+    }
+    if let Some(rel) = value.strip_prefix("versions/") {
+        let (profile, file) = rel.split_once('/')?;
+        if !safe_version_id(profile) {
+            return None;
+        }
+        if profile == id && file.contains('/') {
+            let tail = safe_room_download_path(file)?;
+            if tail.starts_with("versions") || tail.starts_with("libraries") {
+                return None;
+            }
+            return Some(game.join(tail));
+        }
+        if file.contains('/') || !(file.ends_with(".jar") || file == format!("{profile}.json")) {
+            return None;
+        }
+        return Some(shared_versions_dir(root).join(rel));
+    }
+    if let Some(rel) = value.strip_prefix("libraries/") {
+        return Some(shared_libraries_dir(root).join(rel));
+    }
+    if !value.contains('/') {
+        return None;
+    }
+    Some(game.join(safe))
+}
+
+#[derive(Default)]
+struct RoomConnections(Mutex<Vec<TcpStream>>);
+
 async fn fetch_room_file_inner(
+    pool: &RoomConnections,
     host: String,
     port: u16,
     token: String,
@@ -2556,7 +2624,7 @@ async fn fetch_room_file_inner(
     socks: u16,
     destination: &Path,
     size: u64,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let host = host
         .trim()
         .trim_matches(|character| character == '[' || character == ']');
@@ -2585,40 +2653,91 @@ async fn fetch_room_file_inner(
     } else {
         format!("{host}:{port}")
     };
+    // Only hash on a repeat clone. Older hosts ignore the conditional request.
+    let validator = if tokio::fs::symlink_metadata(destination)
+        .await
+        .is_ok_and(|m| m.is_file() && m.len() == size)
+    {
+        download::sha1_file(destination).await.ok()
+    } else {
+        None
+    };
+    let condition = validator
+        .as_ref()
+        .map(|hash| format!("If-None-Match: \"{hash}\"\r\n"))
+        .unwrap_or_default();
     let request = format!(
-        "GET /file?key={token}&id={file_id} HTTP/1.1\r\nHost: {host_header}\r\nAccept: application/octet-stream\r\nConnection: close\r\n\r\n"
+        "GET /file?key={token}&id={file_id} HTTP/1.1\r\nHost: {host_header}\r\n{condition}Accept: application/octet-stream\r\nConnection: keep-alive\r\n\r\n"
     );
 
-    let exchange = async {
-        let mut stream = dial_room(socks, &host, port).await?;
+    let cached = pool.0.lock().unwrap().pop();
+    let reused = cached.is_some();
+    let exchange = |cached: Option<TcpStream>| async {
+        let mut stream = match cached {
+            Some(socket) => socket,
+            None => dial_room(socks, host, port).await?,
+        };
+        let _ = stream.set_nodelay(true);
         stream
             .write_all(request.as_bytes())
             .await
             .map_err(|error| format!("请求房间文件失败：{error}"))?;
-        let mut reader = BufReader::new(stream);
+        let mut reader = BufReader::with_capacity(64 * 1024, stream);
         let mut header = Vec::new();
         let mut bounded = (&mut reader).take(16 * 1024);
         loop {
-            let n = bounded.read_until(b'\n', &mut header).await.map_err(|e| e.to_string())?;
-            if n == 0 { return Err("房主的文件响应不完整".to_string()); }
-            if header.ends_with(b"\r\n\r\n") { break; }
+            let n = bounded
+                .read_until(b'\n', &mut header)
+                .await
+                .map_err(|e| e.to_string())?;
+            if n == 0 {
+                return Err("房主的文件响应不完整".to_string());
+            }
+            if header.ends_with(b"\r\n\r\n") {
+                break;
+            }
         }
         let head = String::from_utf8_lossy(&header);
-        match head.lines().next().and_then(|line| line.split_whitespace().nth(1)) {
+        let keep = head
+            .lines()
+            .any(|line| line.eq_ignore_ascii_case("Connection: keep-alive"));
+        match head
+            .lines()
+            .next()
+            .and_then(|line| line.split_whitespace().nth(1))
+        {
             Some("200") => {}
+            Some("304") if validator.is_some() => return Ok((reader, keep, false)),
             Some("403") => return Err("房间资源密钥已失效，让房主重新发码".to_string()),
             Some("404") => return Err("房主已经移动或删除了该文件".to_string()),
             _ => return Err("房主拒绝下载该文件".to_string()),
         }
-        let length = head.lines().filter_map(|line| line.split_once(':'))
+        let length = head
+            .lines()
+            .filter_map(|line| line.split_once(':'))
             .find(|(key, _)| key.eq_ignore_ascii_case("content-length"))
             .and_then(|(_, value)| value.trim().parse::<u64>().ok());
-        if length != Some(size) { return Err("房间文件已变化，请刷新资源列表".to_string()); }
-        Ok(reader)
+        if length != Some(size) {
+            return Err("房间文件已变化，请刷新资源列表".to_string());
+        }
+        Ok((reader, keep, true))
     };
-    let reader = tokio::time::timeout(Duration::from_secs(30), exchange)
-        .await.map_err(|_| "连接房主超时".to_string())??;
-    download::download_stream(reader, destination, size).await
+    let connect = async {
+        match exchange(cached).await {
+            Err(_) if reused => exchange(None).await,
+            other => other,
+        }
+    };
+    let (mut reader, keep, changed) = tokio::time::timeout(Duration::from_secs(30), connect)
+        .await
+        .map_err(|_| "连接房主超时".to_string())??;
+    if changed {
+        download::download_stream(&mut reader, destination, size).await?;
+    }
+    if keep && reader.buffer().is_empty() {
+        pool.0.lock().unwrap().push(reader.into_inner());
+    }
+    Ok(changed)
 }
 
 /// 访客一键克隆房主的环境（版本本体、模组、光影、数据包与配置文件）。
@@ -2633,19 +2752,26 @@ pub async fn clone_room_resources(
     include_mods: bool,
     include_shaders: bool,
     include_datapacks: bool,
+    isolation: Option<String>,
     state: State<'_, MultiplayerState>,
 ) -> Result<RoomCloneResult, String> {
     let socks = runtime_socks_port(&state)
         .ok_or_else(|| "联机网络还没启动，先加入房间再克隆资源".to_string())?;
-    let resources = fetch_room_resources_inner(
-        host.clone(),
-        port,
-        token.clone(),
-        socks,
-        Some(20_000),
-    )
-    .await?;
+    let resources =
+        fetch_room_resources_inner(host.clone(), port, token.clone(), socks, Some(20_000)).await?;
 
+    let id = &resources.version_id;
+    if id.trim() != id || !safe_version_id(id) {
+        return Err("房间版本无效".into());
+    }
+    if include_version
+        && !resources
+            .version_files
+            .iter()
+            .any(|file| !file.file_id.is_empty() && file.file_name == format!("{id}.json"))
+    {
+        return Err("房主未提供版本 JSON，请刷新资源清单或取消勾选游戏版本".into());
+    }
     let mut items = Vec::new();
     if include_version {
         items.extend(resources.version_files.iter().cloned());
@@ -2676,47 +2802,101 @@ pub async fn clone_room_resources(
         },
     );
 
-    for (index, item) in items.iter().enumerate() {
-        let Some(relative) = safe_room_download_path(&item.relative_path) else {
-            result.failed += 1;
-            result.failures.push(format!("{}: 路径不安全", item.name));
-            continue;
-        };
-        if item.file_id.is_empty() {
-            result.skipped += 1;
-            continue;
+    let mode = match isolation.as_deref() {
+        Some("modded")
+            if resources
+                .version
+                .as_ref()
+                .is_some_and(|v| !v.loader.is_empty()) =>
+        {
+            Some("all")
         }
+        other => other,
+    };
+    let game = crate::minecraft::resolve_java_game_dir(&root, id, mode);
+    let pool = Arc::new(RoomConnections::default());
+    let mut targets = std::collections::HashSet::new();
+    items.sort_by_key(|item| std::cmp::Reverse(item.size));
+    let jobs = items
+        .into_iter()
+        .map(|item| {
+            let dest = room_destination(&root, &game, id, &item.relative_path);
+            let unique = dest.as_ref().is_some_and(|path| {
+                if cfg!(windows) {
+                    targets.insert(PathBuf::from(path.to_string_lossy().to_lowercase()))
+                } else {
+                    targets.insert(path.clone())
+                }
+            });
+            let pool = pool.clone();
+            let root = &root;
+            let game = &game;
+            let host = host.clone();
+            let token = token.clone();
+            async move {
+                let outcome = async {
+                    let path = dest.ok_or_else(|| "路径不安全".to_string())?;
+                    if !unique || item.file_id.is_empty() {
+                        return Ok(None);
+                    }
+                    let mut partial = path.as_os_str().to_os_string();
+                    partial.push(".part");
+                    if room_crosses_link(root, game, &path) || Path::new(&partial).is_symlink() {
+                        return Err("目标路径中存在符号链接".to_string());
+                    }
+                    if let Some(parent) = path.parent() {
+                        tokio::fs::create_dir_all(parent)
+                            .await
+                            .map_err(|e| format!("无法创建目录：{e}"))?;
+                    }
+                    let changed = fetch_room_file_inner(
+                        &pool,
+                        host,
+                        port,
+                        token,
+                        item.file_id.clone(),
+                        socks,
+                        &path,
+                        item.size,
+                    )
+                    .await?;
+                    Ok::<_, String>(changed.then_some(path))
+                }
+                .await;
+                (item, outcome)
+            }
+        })
+        .collect::<Vec<_>>();
+    // Bound open sockets and temporary files independently of manifest size.
+    let mut transfers = stream::iter(jobs).buffer_unordered(6);
+    let mut done = 0;
+    while let Some((item, outcome)) = transfers.next().await {
+        match outcome {
+            Ok(Some(path)) => {
+                result.downloaded += 1;
+                let relative = room_relative_path(&root, &path);
+                result.files.push(if relative.is_empty() {
+                    item.relative_path
+                } else {
+                    relative
+                });
+            }
+            Ok(None) => result.skipped += 1,
+            Err(error) => {
+                result.failed += 1;
+                result.failures.push(format!("{}: {error}", item.name));
+            }
+        }
+        done += 1;
         let _ = app.emit(
             "multiplayer:clone",
             RoomCloneProgress {
                 stage: "download".to_string(),
-                done: index,
+                done,
                 total,
                 current: item.name.clone(),
             },
         );
-        let destination = root.join(&relative);
-        if let Some(parent) = destination.parent() {
-            if let Err(error) = tokio::fs::create_dir_all(parent).await {
-                result.failed += 1;
-                result.failures.push(format!(
-                    "{}: 无法创建目录（{error}）",
-                    item.name
-                ));
-                continue;
-            }
-        }
-        if let Err(error) = fetch_room_file_inner(
-            host.clone(), port, token.clone(), item.file_id.clone(), socks, &destination, item.size,
-        ).await {
-            result.failed += 1;
-            result
-                .failures
-                .push(format!("{}: 写入失败（{error}）", item.name));
-            continue;
-        }
-        result.downloaded += 1;
-        result.files.push(relative.to_string_lossy().replace('\\', "/"));
     }
 
     let _ = app.emit(
@@ -5220,7 +5400,7 @@ mod tests {
         assert!(resources.version.is_some());
 
         let mut resources = resources;
-        let files = attach_room_file_ids(&root, &mut resources);
+        let files = attach_room_file_ids(&root, &instance, &mut resources);
         assert_eq!(files.len(), 6);
         assert!(resources.mods.iter().all(|item| !item.file_id.is_empty()));
         assert!(resources.datapacks.iter().all(|item| !item.file_id.is_empty()));
@@ -5281,9 +5461,30 @@ mod tests {
         assert_eq!(downloaded.bytes().await.unwrap().as_ref(), b"jar-bytes");
 
         let dest = dir.join("guest.jar");
-        fetch_room_file_inner(
-            "127.0.0.1".into(), port, token.clone(), "f1".into(), 0, &dest, 9,
-        ).await.unwrap();
+        let pool = RoomConnections::default();
+        let mut local_port = None;
+        for (index, expected) in [true, false, true].into_iter().enumerate() {
+            if index == 2 {
+                std::fs::write(&dest, b"bad-bytes").unwrap();
+            }
+            let changed = fetch_room_file_inner(
+                &pool,
+                "127.0.0.1".into(),
+                port,
+                token.clone(),
+                "f1".into(),
+                0,
+                &dest,
+                9,
+            )
+            .await
+            .unwrap();
+            assert_eq!(changed, expected);
+            let sockets = pool.0.lock().unwrap();
+            assert_eq!(sockets.len(), 1);
+            let addr = sockets[0].local_addr().unwrap();
+            assert_eq!(*local_port.get_or_insert(addr), addr);
+        }
         assert_eq!(std::fs::read(&dest).unwrap(), b"jar-bytes");
 
         let forbidden = client
@@ -5295,6 +5496,159 @@ mod tests {
 
         task.abort();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn room_clone_transfers_inherited_client_libraries_and_isolated_mods() {
+        let base = std::env::temp_dir().join(format!(
+            "osml-clone-{}-{}",
+            std::process::id(),
+            now_millis()
+        ));
+        let host = base.join("host/game-data");
+        let profile = host.join("shared/versions/fabric-test");
+        let vanilla = host.join("shared/versions/1.21.1");
+        let lib = host.join("shared/libraries/test/lib/1");
+        let instance = host.join("instances/fabric-test");
+        for dir in [
+            &profile,
+            &vanilla,
+            &lib,
+            &instance.join("mods"),
+            &instance.join("config"),
+        ] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::write(profile.join("fabric-test.json"), r#"{"id":"fabric-test","mainClass":"net.fabricmc.loader.impl.launch.knot.KnotClient","inheritsFrom":"1.21.1","libraries":[{"name":"test:lib:1"}]}"#).unwrap();
+        std::fs::write(
+            vanilla.join("1.21.1.json"),
+            r#"{"id":"1.21.1","mainClass":"Main"}"#,
+        )
+        .unwrap();
+        let client = vec![123u8; 2 * 1024 * 1024 + 17];
+        std::fs::write(vanilla.join("1.21.1.jar"), &client).unwrap();
+        std::fs::write(lib.join("lib-1.jar"), b"library").unwrap();
+        std::fs::write(instance.join("config/mod.toml"), b"config").unwrap();
+        for i in 0..24 {
+            std::fs::write(
+                instance.join(format!("mods/mod-{i}.jar")),
+                vec![i; 128 * 1024],
+            )
+            .unwrap();
+        }
+        let mut resources = scan_room_resources(&host, "fabric-test", Some("all"));
+        let files = attach_room_file_ids(&host, &instance, &mut resources);
+        assert_eq!(files.len(), 29);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let token = "abcdef123456".to_string();
+        let snapshot = Arc::new(Mutex::new(RoomResourceSnapshot {
+            manifest: serde_json::to_string(&resources).unwrap(),
+            files,
+        }));
+        let server = tokio::spawn(serve_room_resources(listener, token.clone(), snapshot));
+        let state = MultiplayerState::default();
+        state.runtime.lock().unwrap().socks_port = Some(0);
+        for (folder, mode, shared, game) in [
+            ("new/game-data", "all", "shared", "instances/fabric-test"),
+            ("old", "all", "", "versions/fabric-test"),
+            ("common/game-data", "none", "shared", ""),
+        ] {
+            let guest = base.join(folder);
+            let result = clone_room_resources(
+                AppHandle::default(),
+                guest.to_string_lossy().into_owned(),
+                "127.0.0.1".into(),
+                port,
+                token.clone(),
+                true,
+                true,
+                false,
+                false,
+                Some(mode.into()),
+                &state,
+            )
+            .await
+            .unwrap();
+            assert_eq!(result.downloaded, 29, "{:?}", result.failures);
+            let shared = guest.join(shared);
+            assert!(
+                shared
+                    .join("versions/fabric-test/fabric-test.json")
+                    .is_file()
+            );
+            assert_eq!(
+                std::fs::read(shared.join("versions/1.21.1/1.21.1.jar")).unwrap(),
+                client
+            );
+            assert_eq!(
+                std::fs::read(shared.join("libraries/test/lib/1/lib-1.jar")).unwrap(),
+                b"library"
+            );
+            assert_eq!(
+                std::fs::read(guest.join(game).join("config/mod.toml")).unwrap(),
+                b"config"
+            );
+            for i in 0..24 {
+                assert_eq!(
+                    std::fs::read(guest.join(game).join(format!("mods/mod-{i}.jar"))).unwrap(),
+                    vec![i; 128 * 1024]
+                );
+            }
+        }
+        let guest = base.join("new/game-data");
+        let damaged = guest.join("instances/fabric-test/mods/mod-4.jar");
+        std::fs::write(&damaged, vec![99u8; 128 * 1024]).unwrap();
+        let result = clone_room_resources(
+            AppHandle::default(),
+            guest.to_string_lossy().into_owned(),
+            "127.0.0.1".into(),
+            port,
+            token,
+            false,
+            true,
+            false,
+            false,
+            Some("all".into()),
+            &state,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            (result.downloaded, result.skipped, result.failed),
+            (1, 23, 0)
+        );
+        assert_eq!(std::fs::read(damaged).unwrap(), vec![4; 128 * 1024]);
+        server.abort();
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn room_migration_handles_old_layered_manifests_without_accepting_arbitrary_paths() {
+        let root = Path::new("game-data");
+        let game = root.join("instances/demo");
+        let map = |raw| room_destination(root, &game, "demo", raw);
+        assert_eq!(
+            map("shared/versions/demo/demo.jar"),
+            Some(root.join("shared/versions/demo/demo.jar"))
+        );
+        for raw in [
+            "instances/other/mods/a.jar",
+            "versions/demo/mods/a.jar",
+            "mods/a.jar",
+        ] {
+            assert_eq!(map(raw), Some(game.join("mods/a.jar")));
+        }
+        for raw in [
+            "shared/secret",
+            "instances/other/instance.json",
+            "instances/../mods/a.jar",
+            "shared/versions/../x.json",
+            "shared/libraries/../../a.jar",
+            "versions/demo/mods/../x",
+        ] {
+            assert!(map(raw).is_none(), "{raw}");
+        }
     }
 
     /// 访客只能把文件写进资源目录，房主发来的 `../` 或绝对路径必须拒绝。

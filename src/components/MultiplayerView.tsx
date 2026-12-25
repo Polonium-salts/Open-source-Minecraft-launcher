@@ -2583,6 +2583,7 @@ export function MultiplayerView({
 
       {page === "room" ? (
         <MultiplayerRoom
+          versionIsolation={versionIsolation}
           edition={edition}
           gameRoot={gameRoot}
           installedVersions={installedVersions}

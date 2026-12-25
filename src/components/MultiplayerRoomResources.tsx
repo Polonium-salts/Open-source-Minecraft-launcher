@@ -22,6 +22,7 @@ import type {
   RoomCloneResult,
   RoomResourceItem,
   RoomResources,
+  VersionIsolation,
 } from "../lib/types";
 import { Panel, type Notify } from "./MultiplayerShared";
 
@@ -32,6 +33,7 @@ interface RoomResourcesPanelProps {
   running: boolean;
   isGuest: boolean;
   gameRoot: string;
+  versionIsolation: VersionIsolation;
   installedVersions: InstalledVersion[];
   hostAddress: string;
   resourcePort: number;
@@ -181,6 +183,7 @@ export function RoomResourcesPanel({
   running,
   isGuest,
   gameRoot,
+  versionIsolation,
   installedVersions,
   hostAddress,
   resourcePort,
@@ -235,15 +238,13 @@ export function RoomResourcesPanel({
     ? "还没有资源清单"
     : !running
       ? "网络连接后才能克隆"
-      : cloning
-        ? "正在克隆"
-        : !hasResourceSelection
-          ? "请选择要克隆的内容"
-          : hasResourceSelection && !resourcesSupported
-            ? "房主资源服务未提供可传输的文件；请双方更新启动器"
-            : !hasFiles
-              ? "没有勾选可克隆的文件"
-              : null;
+      : !hasResourceSelection
+        ? "请选择要克隆的内容"
+        : !resourcesSupported
+          ? "房主未提供可传输的文件，请双方更新启动器"
+          : !hasFiles
+            ? "没有勾选可克隆的文件"
+            : null;
 
   const handleClone = async () => {
     if (!resources) return;
@@ -267,6 +268,7 @@ export function RoomResourcesPanel({
         includeMods,
         includeShaders,
         includeDatapacks,
+        versionIsolation,
       );
       setCloneResult(result);
 
@@ -275,7 +277,7 @@ export function RoomResourcesPanel({
       }
 
       const summary = result
-        ? `已复制 ${result.downloaded} 个文件${result.failed ? `，${result.failed} 个失败` : ""}${result.skipped ? `，跳过 ${result.skipped} 个文件夹` : ""}`
+        ? `已复制 ${result.downloaded} 个文件${result.failed ? `，${result.failed} 个失败` : ""}${result.skipped ? `，跳过 ${result.skipped} 项` : ""}`
         : "克隆完成";
       if (result?.failed) {
         onNotify("info", "克隆完成，但部分文件失败", summary);
@@ -397,7 +399,7 @@ export function RoomResourcesPanel({
                 ) : null}
               </div>
               <p className="mt-1 text-[10px] leading-4 text-muted-foreground/65">
-                直接从房主电脑（文件服务器）克隆游戏版本核心、模组、配置文件、光影和数据包到本机，无需走互联网下载清单。同名文件会被覆盖。
+                从房主电脑直接下载所选文件。双方使用新版时，内容相同的文件会跳过；同名但内容不同的文件会被覆盖。
               </p>
 
               <div className="mt-2 flex flex-wrap gap-1.5">
@@ -431,7 +433,7 @@ export function RoomResourcesPanel({
                 <Button
                   size="sm"
                   className="h-7 gap-1.5 text-[11px]"
-                  disabled={Boolean(cloneBlockedReason)}
+                  disabled={cloning || Boolean(cloneBlockedReason)}
                   onClick={() => void handleClone()}
                 >
                   {cloning ? (
@@ -445,7 +447,7 @@ export function RoomResourcesPanel({
                   {cloneBlockedReason ??
                     (cloning && cloneProgress
                       ? cloneProgress.stage === "download"
-                        ? `${cloneProgress.current}（${cloneProgress.done + 1}/${cloneProgress.total}）`
+                        ? `${cloneProgress.current}（${cloneProgress.done}/${cloneProgress.total}）`
                         : "准备中…"
                       : "不会修改房主电脑上的文件")}
                 </span>
@@ -472,7 +474,7 @@ export function RoomResourcesPanel({
                   <p className="text-[10px] text-muted-foreground">
                     已下载 {cloneResult.downloaded} 个文件
                     {cloneResult.skipped > 0
-                      ? `，跳过 ${cloneResult.skipped} 个文件夹`
+                      ? `，跳过 ${cloneResult.skipped} 项`
                       : ""}
                     {cloneResult.failed > 0 ? `，失败 ${cloneResult.failed} 个` : ""}
                   </p>

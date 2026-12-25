@@ -586,6 +586,7 @@ async fn dispatch(app: AppHandle, command: &str, args: Value) -> Result<Value, S
                 argument(&args, "includeMods")?,
                 argument(&args, "includeShaders")?,
                 argument(&args, "includeDatapacks")?,
+                argument(&args, "isolation")?,
                 app.state::<MultiplayerState>(),
             )
             .await?,

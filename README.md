@@ -7,7 +7,7 @@
 使用 [Cerl UI](https://github.com/Cerlesse-studio/Cerl-UI) 的开源 Minecraft 启动器，支持 Java 版与基岩版管理、模组下载和多人联机。
 
 <p>
-  <a href="https://github.com/Polonium-salts/Open-source-Minecraft-launcher/releases"><img alt="Version" src="https://img.shields.io/badge/version-index%200.2.3-2EA043?style=for-the-badge" /></a>
+  <a href="https://github.com/Polonium-salts/Open-source-Minecraft-launcher/releases"><img alt="Version" src="https://img.shields.io/badge/version-index%200.2.4-2EA043?style=for-the-badge" /></a>
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-GPL--3.0-3DA639?style=for-the-badge" /></a>
   <a href="https://github.com/Polonium-salts/Open-source-Minecraft-launcher/stargazers"><img alt="Stars" src="https://img.shields.io/github/stars/Polonium-salts/Open-source-Minecraft-launcher?style=for-the-badge&color=F5B400" /></a>
 </p>
@@ -55,6 +55,14 @@
     <td width="50%" valign="top"><a href="docs/images/running.png"><img src="docs/images/running.png" alt="运行状态，在主页查看运行状态和停止按钮" /></a><br /><b>运行状态</b> · 在主页查看运行状态和停止按钮</td>
   </tr>
 </table>
+
+## 0.2.4 更新
+
+- **从房主直接克隆**。修复分层目录下无法接收游戏版本和模组的问题，补齐继承的客户端和相关依赖库。
+- **并发传输**。最多同时传输 6 个文件，复用房间连接。再次克隆时跳过内容相同的文件。
+- **查看克隆进度**。房间页显示文件名与已完成数量。同名文件内容不同时会覆盖，请先备份重要配置。
+
+建议双方更新后，在房间资源中勾选「游戏版本」和「模组」，点击「克隆到本机」。详见 [0.2.4 更新记录与操作说明](docs/changelog-0.2.4.md)。
 
 ## 0.2.3 更新
 
@@ -133,7 +141,7 @@
 | Linux x64 | AppImage，运行前需授予执行权限 |
 
 > [!NOTE]
-> 当前源码版本为 **index 0.2.3**（包清单版本 `0.2.3`）。GitHub Releases 的安装包可能滞后于仓库代码；以 Releases 页面实际提供的版本为准，或按下方方式从源码构建。
+> 当前源码版本为 **index 0.2.4**（包清单版本 `0.2.4`）。GitHub Releases 的安装包可能滞后于仓库代码；以 Releases 页面实际提供的版本为准，或按下方方式从源码构建。
 >
 > Windows 10 / 11 无需安装 WebView2；Electron 自带 Chromium。暂不支持 Windows 7 / 8 / 8.1。
 >
@@ -164,7 +172,7 @@ npm run package:linux    # Linux：AppImage
 npm run package:ota      # 只重建 OTA 清单与校验文件
 ```
 
-产物位于 `release/v<版本>/`，包含带版本号的安装包、`latest*.yml`、`latest.json` 与 `SHA256SUMS.txt`。将整个目录上传到同名 GitHub Release（如 `v0.2.3`）即可用于 OTA 更新。
+产物位于 `release/v<版本>/`，包含带版本号的安装包、`latest*.yml`、`latest.json` 与 `SHA256SUMS.txt`。将整个目录上传到同名 GitHub Release（如 `v0.2.4`）即可用于 OTA 更新。
 
 > 安装包会内嵌 Rust 核心，macOS 打包还需要 Apple 工具链，因此 Windows / macOS / Linux 必须分别在对应系统上构建。`electron:build:*` 仍可用于本机快速打包；首次构建会编译全部 Rust 依赖，耗时会明显更长。
 
@@ -188,7 +196,7 @@ cargo run    --manifest-path src-tauri/Cargo.toml --example smoke -- 1.8.9
 
 将工作流和完整源码提交到 GitHub 默认分支。在 **Actions → 一键打包与发布 → Run workflow** 选择待发布分支，保持“发布到 GitHub Releases”勾选并运行。取消勾选时仅生成可下载的构建产物。
 
-- 标签自动取自 `package.json`，例如 `v0.2.3`。发布新版本前请同步 npm 和 Rust 版本及锁文件。也可直接推送同名版本标签触发发布。
+- 标签自动取自 `package.json`，例如 `v0.2.4`。发布新版本前请同步 npm 和 Rust 版本及锁文件。也可直接推送同名版本标签触发发布。
 - Windows x64 生成安装版和便携版，macOS Apple Silicon 生成 DMG 和 ZIP，Linux x64 生成 AppImage。三个平台成功后统一生成 OTA 清单和 SHA256SUMS.txt。
 - 仅发布任务使用 GitHub 自动提供的写入令牌。仓库规则需允许 Actions 创建标签及 Release。已发布的同名版本不会被覆盖。上传中断时可重跑同一提交的失败任务续传草稿。
 - 推送到 main、master 或向其提交 PR 仅构建。默认不提供平台代码签名或 macOS 公证。
@@ -441,7 +449,7 @@ Windows 支持商店 / GDK / UWP 基岩版客户端与 BDS。Linux 支持 Mojang
 - **扩展不是安全沙箱**：只安装可信扩展；Chrome 扩展仅兼容常用 API 子集，没有 content script、tabs、网络拦截等网页能力。
 - **纯 P2P 依赖公网 IPv6**：公益节点模式需要第三方 EasyTier 节点，节点可用性与线路质量不由本项目保证。
 - **macOS / Linux 未完整真机回归**：Java 版、EasyTier 与 Linux BDS 已实现；macOS 无官方 BDS，Linux BDS 仅官方 `bin-linux`（Ubuntu x86_64）。
-- **预编译包可能滞后**：GitHub Releases 的版本可能落后于仓库 `index 0.2.3` 代码。
+- **预编译包可能滞后**：GitHub Releases 的版本可能落后于仓库 `index 0.2.4` 代码。
 - **未代码签名**：Windows / macOS 可能提示未知发布者或无法验证开发者。
 - **PCL2 主页为部分兼容**：无法还原的 XAML 元素会在主页标题旁标记，未支持的动作会提示「暂不支持」。
 

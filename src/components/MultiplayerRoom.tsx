@@ -33,6 +33,7 @@ import type {
   MultiplayerPeer,
   MultiplayerStatus,
   RoomResources,
+  VersionIsolation,
 } from "../lib/types";
 import { HostPermissionPanel } from "./MultiplayerHostPanels";
 import { MultiplayerP2pPanel } from "./MultiplayerP2pPanel";
@@ -48,6 +49,7 @@ import { Avatar, StatusDot } from "./ui";
 
 interface MultiplayerRoomProps {
   gameRoot: string;
+  versionIsolation: VersionIsolation;
   installedVersions: InstalledVersion[];
   onRefreshInstalled?: () => Promise<unknown> | void;
   config: MultiplayerConfig;
@@ -257,6 +259,7 @@ function RoomMemberRow({
 
 export function MultiplayerRoom({
   gameRoot,
+  versionIsolation,
   installedVersions,
   onRefreshInstalled,
   config,
@@ -630,6 +633,7 @@ export function MultiplayerRoom({
           {isGuest ? "同步房间资源" : "资源与成员权限"}
         </summary>
       <RoomResourcesPanel
+        versionIsolation={versionIsolation}
         resources={resources}
         loading={resourcesLoading}
         error={resourcesError}

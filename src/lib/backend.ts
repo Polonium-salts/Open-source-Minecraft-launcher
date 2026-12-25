@@ -1554,6 +1554,7 @@ export async function cloneRoomResources(
   includeMods: boolean,
   includeShaders: boolean,
   includeDatapacks: boolean,
+  isolation?: VersionIsolation,
 ): Promise<RoomCloneResult> {
   if (!isDesktop) {
     const resources = demoRoomResources(demoRoomVersion);
@@ -1574,7 +1575,7 @@ export async function cloneRoomResources(
       await demoWait(120);
       demoEmit("multiplayer:clone", {
         stage: "download",
-        done: index,
+        done: index + 1,
         total: files.length,
         current: files[index].name,
       });
@@ -1603,6 +1604,7 @@ export async function cloneRoomResources(
     includeMods,
     includeShaders,
     includeDatapacks,
+    isolation,
   });
 }
 

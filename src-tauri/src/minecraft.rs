@@ -1490,6 +1490,13 @@ fn artifact_job(artifact: &Artifact, base: &Path, name: &str) -> Option<FileJob>
     })
 }
 
+/// Only files used by this version, never the entire shared library cache.
+pub(crate) fn room_library_paths(root: &Path, version: &VersionDetail) -> Vec<PathBuf> {
+    let mut plan = plan_libraries(root, version, &HashMap::new());
+    plan.classpath.extend(plan.native_jars);
+    plan.classpath
+}
+
 fn plan_libraries(
     root: &Path,
     version: &VersionDetail,
