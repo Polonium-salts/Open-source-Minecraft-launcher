@@ -386,6 +386,11 @@ async fn dispatch(app: AppHandle, command: &str, args: Value) -> Result<Value, S
             argument(&args, "filePath")?,
             argument(&args, "root")?,
         )?),
+        "local_room_mods" => to_value(crate::multiplayer::local_room_mods(
+            argument(&args, "root")?,
+            argument(&args, "versionId")?,
+            argument(&args, "isolation")?,
+        )?),
         "get_java_mods" => to_value(crate::get_java_mods(
             argument(&args, "isolation")?,
             app.clone(),

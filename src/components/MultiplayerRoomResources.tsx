@@ -15,7 +15,8 @@ import {
 import { cn } from "cn";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { cloneRoomResources } from "../lib/backend";
+import { roomDiff } from "../lib/roomDiff";
+import { cloneRoomResources, localRoomMods } from "../lib/backend";
 import type {
   InstalledVersion,
   RoomCloneProgress,
@@ -219,6 +220,22 @@ export function RoomResourcesPanel({
   const versionInstalled = Boolean(
     resources && installedVersions.some((entry) => entry.id === resources.versionId),
   );
+  const [scan, setScan] = useState(0);
+  const [local, setLocal] = useState<RoomResourceItem[] | string | null>(null);
+  const target = resources?.versionId;
+  useEffect(() => {
+    setLocal(null);
+    if (!isGuest || !running || !target || !versionInstalled) return;
+    let active = true;
+    localRoomMods(target, gameRoot, versionIsolation).then(
+      mods => { if (active) setLocal(mods); },
+      err => { if (active) setLocal(String(err)); },
+    );
+    return () => { active = false; };
+  }, [isGuest, running, target, gameRoot, versionIsolation, versionInstalled, scan]);
+  const issues = resources && Array.isArray(local)
+    ? roomDiff(resources.mods, local, resources.version, installedVersions.find(v => v.id === target))
+    : [];
   const hasResourceSelection = includeVersion || includeMods || includeShaders || includeDatapacks;
   const hasFiles = Boolean(
     resources &&
@@ -271,6 +288,7 @@ export function RoomResourcesPanel({
         versionIsolation,
       );
       setCloneResult(result);
+      setScan(n => n + 1);
 
       if (includeVersion) {
         await onRefreshInstalled?.();
@@ -381,8 +399,37 @@ export function RoomResourcesPanel({
             />
           </div>
 
+          {isGuest && (
+            <div className="mt-3 rounded-lg border border-border bg-card p-3 text-xs">
+              <div className="flex flex-wrap items-center gap-2">
+                <strong>联机环境对比</strong>
+                <span className="text-muted-foreground">
+                  {!versionInstalled ? "本机未安装同名版本" : typeof local === "string" ? "读取失败" :
+                    !local ? "正在检查…" : issues.length ? issues.length + " 项差异" : "未发现清单差异"}
+                </span>
+                {versionInstalled && <Button className="ml-auto" variant="ghost" size="sm" disabled={cloning || local === null} onClick={() => setScan(n => n + 1)}>重新检查</Button>}
+              </div>
+              {versionInstalled && typeof local === "string" && <p className="mt-2 break-all text-destructive">{local}</p>}
+              {versionInstalled && Array.isArray(local) && (
+                <>
+                  <p className="mt-1 text-muted-foreground">按版本、加载器、模组文件名、大小和启停状态对比。克隆不会删除本机独有文件或切换已有模组状态。</p>
+                  <div className="max-h-40 overflow-y-auto">
+                    {issues.map(({kind,file},i) => <div key={i} className="mt-2 flex gap-3">
+                      <span className="shrink-0 text-primary">{kind}</span><span className="break-all">{file}</span>
+                    </div>)}
+                  </div>
+                </>
+              )}
+              {(!versionInstalled || issues.length > 0) && <Button variant="outline" size="sm" disabled={cloning}
+                className="mt-2" onClick={() => {
+                  setIncludeVersion(!versionInstalled || issues.some(i => i.kind.includes("版本") || i.kind === "加载器"));
+                  setIncludeMods(true); setIncludeShaders(false); setIncludeDatapacks(false);
+                  document.getElementById("room-clone-options")?.scrollIntoView({block:"center"});
+                }}>预选克隆内容</Button>}
+            </div>
+          )}
           {isGuest ? (
-            <div className="mt-3 rounded-lg border border-primary/25 bg-primary/[0.045] p-3">
+            <div id="room-clone-options" className="mt-3 rounded-lg border border-primary/25 bg-primary/[0.045] p-3">
               <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                 <Download className="size-3.5 text-primary" />
                 <span className="text-[11.5px] font-medium">克隆房主环境</span>

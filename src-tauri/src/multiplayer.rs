@@ -1734,6 +1734,20 @@ fn room_resource_item(
     }
 }
 
+/// Read only filenames and sizes; no JAR extraction or icon decoding.
+pub fn local_room_mods(root: String, version_id: String, isolation: Option<String>) -> Result<Vec<RoomResourceItem>, String> {
+    if !safe_version_id(&version_id) || root.trim().is_empty() {
+        return Err("游戏目录或版本无效".into());
+    }
+    let game = crate::minecraft::resolve_java_game_dir(Path::new(&root), &version_id, isolation.as_deref());
+    let mods = game.join("mods");
+    match std::fs::read_dir(&mods) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(format!("读取本地模组失败：{e}")),
+        Ok(_) => Ok(scan_room_mods(&game, &game)),
+    }
+}
+
 fn scan_room_mods(root: &Path, game_dir: &Path) -> Vec<RoomResourceItem> {
     let dir = game_dir.join("mods");
     let Ok(entries) = std::fs::read_dir(&dir) else {

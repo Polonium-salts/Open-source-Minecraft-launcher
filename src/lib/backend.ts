@@ -893,6 +893,11 @@ export async function installBedrockModFile(
   return invoke<string>("install_bedrock_mod_file", { versionId, filePath, root });
 }
 
+export async function localRoomMods(versionId: string, root: string, isolation: VersionIsolation) {
+  if (!isDesktop) return getJavaMods(versionId, root, isolation);
+  return invoke<RoomResources["mods"]>("local_room_mods", { versionId, root, isolation });
+}
+
 export async function getJavaMods(
   versionId: string,
   root?: string,
