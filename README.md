@@ -1,110 +1,38 @@
 <div align="center">
 
-<img src="docs/images/logo.png" alt="Open-source-Minecraft-launcher" width="112" height="112" />
+<img src="docs/images/logo.png" alt="OSML" width="88" />
 
-# Open-source-Minecraft-launcher
+# Open-source Minecraft Launcher
 
-使用 [Cerl UI](https://github.com/Cerlesse-studio/Cerl-UI) 的开源 Minecraft 启动器，支持 Java 版与基岩版管理、模组下载和多人联机。
+管理 Java 版与基岩版，下载模组、切换实例，和朋友一起联机。
 
-<p>
-  <a href="https://github.com/Polonium-salts/Open-source-Minecraft-launcher/releases"><img alt="Version" src="https://img.shields.io/badge/version-index%200.2.4-2EA043?style=for-the-badge" /></a>
-  <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-GPL--3.0-3DA639?style=for-the-badge" /></a>
-  <a href="https://github.com/Polonium-salts/Open-source-Minecraft-launcher/stargazers"><img alt="Stars" src="https://img.shields.io/github/stars/Polonium-salts/Open-source-Minecraft-launcher?style=for-the-badge&color=F5B400" /></a>
-</p>
+[![源码版本](https://img.shields.io/badge/源码-v0.3.2-7254BD?style=flat-square)](package.json)
+[![许可证](https://img.shields.io/badge/license-GPL--3.0--or--later-31805C?style=flat-square)](LICENSE)
+[![GitHub Releases](https://img.shields.io/github/v/release/Polonium-salts/Open-source-Minecraft-launcher?label=Release&style=flat-square)](https://github.com/Polonium-salts/Open-source-Minecraft-launcher/releases)
 
-<p>
-  <img alt="Electron" src="https://img.shields.io/badge/Electron-22-47848F?style=flat-square&logo=electron&logoColor=white" />
-  <img alt="Rust" src="https://img.shields.io/badge/Rust-2024-000000?style=flat-square&logo=rust&logoColor=white" />
-  <img alt="Astro" src="https://img.shields.io/badge/Astro-7-FF5D01?style=flat-square&logo=astro&logoColor=white" />
-  <img alt="React" src="https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react&logoColor=black" />
-  <img alt="Cordis" src="https://img.shields.io/badge/Cordis-3-5546FF?style=flat-square" />
-  <img alt="TypeScript" src="https://img.shields.io/badge/TypeScript-6-3178C6?style=flat-square&logo=typescript&logoColor=white" />
-  <img alt="Tailwind" src="https://img.shields.io/badge/Tailwind-4-06B6D4?style=flat-square&logo=tailwindcss&logoColor=white" />
-  <img alt="CerlUI" src="https://img.shields.io/badge/CerlUI-1.3.0-6750a4?style=flat-square" />
-</p>
-
-<p>
-  <img alt="Windows" src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6?style=flat-square&logo=windows&logoColor=white" />
-  <img alt="macOS" src="https://img.shields.io/badge/macOS-Java%20版-000000?style=flat-square&logo=apple&logoColor=white" />
-  <img alt="Linux" src="https://img.shields.io/badge/Linux-Java%20%2B%20BDS-FCC624?style=flat-square&logo=linux&logoColor=black" />
-</p>
-
-[✨ 特性](#-特性) · [🖼️ 预览](#️-预览) · [🚀 快速开始](#-快速开始) · [🧩 扩展](#-扩展系统) · [🌐 联机](#-联机网络) · [🏗️ 架构](#️-架构) · [❓ FAQ](#-faq) · [🤝 贡献](#-贡献)
+**[下载安装](https://github.com/Polonium-salts/Open-source-Minecraft-launcher/releases)**　·　[快速开始](#快速开始)　·　[界面预览](#界面预览)　·　[常见问题](#常见问题)　·　[源码构建](#源码构建)　·　[反馈问题](https://github.com/Polonium-salts/Open-source-Minecraft-launcher/issues)
 
 </div>
 
----
+<a href="docs/images/home.png"><img src="docs/images/home.png" alt="启动器主页，左侧导航、中间版本新闻、右侧离线账户与游戏启动面板" width="100%" /></a>
 
-## 🖼️ 预览
+<sub>v0.3.2 预览模式 · 账户、实例和首页新闻均为示例数据。点击截图可查看原图。</sub>
 
-![深色主页，左侧可收缩菜单，中间是更新新闻，右侧可切换账户与游戏版本](docs/images/home.png)
+## 快速开始
 
-以下截图来自 **0.2.2 与 0.2.3 预览模式**，使用示例账户和实例。点击图片查看原图。
+从 [GitHub Releases](https://github.com/Polonium-salts/Open-source-Minecraft-launcher/releases) 选择适合系统的文件。仓库源码为 **v0.3.2**，可下载的构建以发布页为准。
 
-<table>
-  <tr>
-    <td width="50%" valign="top"><a href="docs/images/versions.png"><img src="docs/images/versions.png" alt="版本选择，按版本、分类和收藏筛选本地实例" /></a><br /><b>版本选择</b> · 按版本、分类和收藏筛选本地实例</td>
-    <td width="50%" valign="top"><a href="docs/images/download.png"><img src="docs/images/download.png" alt="下载中心，选择 Java 版、基岩版或内容市场" /></a><br /><b>下载中心</b> · 选择 Java 版、基岩版或内容市场</td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top"><a href="docs/images/dependencies.png"><img src="docs/images/dependencies.png" alt="模组依赖，从 Iris Shaders 构建跳转到 Sodium" /></a><br /><b>模组依赖</b> · 从 Iris Shaders 构建跳转到 Sodium</td>
-    <td width="50%" valign="top"><a href="docs/images/version-settings.png"><img src="docs/images/version-settings.png" alt="实例模组管理，导入、搜索、启用或禁用模组" /></a><br /><b>实例模组管理</b> · 导入、搜索、启用或禁用模组</td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top"><a href="docs/images/settings.png"><img src="docs/images/settings.png" alt="个性化，选择浅色主题、配色和主页" /></a><br /><b>个性化</b> · 选择浅色主题、配色和主页</td>
-    <td width="50%" valign="top"><a href="docs/images/running.png"><img src="docs/images/running.png" alt="运行状态，在主页查看运行状态和停止按钮" /></a><br /><b>运行状态</b> · 在主页查看运行状态和停止按钮</td>
-  </tr>
-</table>
+| 系统 | 选择文件 | 启动方式 |
+| --- | --- | --- |
+| Windows 10 / 11 x64 | Setup 安装版或 Portable 便携版 | 运行安装程序或直接打开便携版，无需另装 WebView2 |
+| macOS Apple Silicon | DMG 或 ZIP | 打开映像或解压，将应用移入「应用程序」 |
+| Linux x64 | AppImage | 在文件属性中允许执行，然后打开 |
 
-## 0.2.4 更新
+1. **选择账户**。点击左下角头像，登录 Microsoft 或 LittleSkin。单人游戏也可以使用离线账户。
+2. **安装游戏**。进入「下载 → 游戏版本」，选择版本并点击「配置并安装」。已有游戏可先在设置中选择游戏目录。
+3. **开始游戏**。在「版本选择」确认目标实例，返回主页点击「启动游戏」。首次启动时，启动器会检查 Java 环境和游戏文件。
 
-- **从房主直接克隆**。修复分层目录下无法接收游戏版本和模组的问题，补齐继承的客户端和相关依赖库。
-- **并发传输**。最多同时传输 6 个文件，复用房间连接。再次克隆时跳过内容相同的文件。
-- **查看克隆进度**。房间页显示文件名与已完成数量。同名文件内容不同时会覆盖，请先备份重要配置。
-
-建议双方更新后，在房间资源中勾选「游戏版本」和「模组」，点击「克隆到本机」。详见 [0.2.4 更新记录与操作说明](docs/changelog-0.2.4.md)。
-
-## 0.2.3 更新
-
-- **一键安装前置模组**。选择构建后，启动器按目标实例的游戏版本和加载器解析依赖。必需项自动加入清单，可选项由你决定。
-- **安装前检查**。识别已安装的相同文件，提示已停用的依赖、同名文件和版本冲突。下载失败时可以重试未完成项。
-- **实例模组管理**。支持按名称或大小排序、按版本与加载器搜索、筛选重复启用的模组 ID，以及对当前搜索结果批量启停。
-
-[完整更新记录](docs/changelog-0.2.3.md) · [开发路线图](docs/launcher-roadmap.md) · [三平台发布工作流](.github/workflows/release.yml)
-
-### 如何安装带依赖的模组
-
-1. 在「下载 → 模组 (Mods)」搜索模组，例如 Iris Shaders。
-2. 打开项目，选择目标实例，展开对应游戏版本与加载器的构建分组。
-3. 点击「下载」，核对目标实例、前置模组和总下载量。勾选需要的可选项，点击「确认安装」。依赖先安装，主模组最后安装。
-4. 在「版本选择 → 版本设置 → 模组管理」查看安装结果。切换目录隔离模式后，已有模组仍保留在原目录。
-
-![0.2.3 安装预览，Iris Shaders 和所需的 Sodium 将安装到同一个 Fabric 实例](docs/images/mod-install.png)
-
-## ✨ 特性
-
-<table>
-  <tr>
-    <td align="center" width="33%">🎮<br /><b>双版本统一</b><br /><sub>Java + 基岩版共用版本库</sub></td>
-    <td align="center" width="33%">⚡<br /><b>高速下载</b><br /><sub>分片并发 · 断点续传 · 多镜像</sub></td>
-    <td align="center" width="33%">🌐<br /><b>联机双模式</b><br /><sub>纯 IPv6 P2P · 公益节点中继</sub></td>
-  </tr>
-  <tr>
-    <td align="center">🔐<br /><b>账户管理</b><br /><sub>微软 · LittleSkin · 离线账户</sub></td>
-    <td align="center">🧩<br /><b>全加载器</b><br /><sub>Forge · NeoForge · Fabric · Quilt</sub></td>
-    <td align="center">🛒<br /><b>内容市场</b><br /><sub>模组 · 光影 · 地图 · 整合包</sub></td>
-  </tr>
-  <tr>
-    <td align="center">🧱<br /><b>扩展系统</b><br /><sub>Chrome MV2/MV3 · Rust/WASM</sub></td>
-    <td align="center">🌍<br /><b>中英双语</b><br /><sub>界面即时切换</sub></td>
-    <td align="center">⬆️<br /><b>自动更新</b><br /><sub>GitHub Releases · OTA</sub></td>
-  </tr>
-  <tr>
-    <td align="center">☕<br /><b>Java 自动管理</b><br /><sub>缺失自动部署 Temurin</sub></td>
-    <td align="center">🎨<br /><b>深度个性化</b><br /><sub>主题 · 壁纸 · PCL2 主页</sub></td>
-    <td align="center">🖥️<br /><b>跨平台基岩版</b><br /><sub>Linux BDS · macOS MCPELauncher</sub></td>
-  </tr>
-</table>
+> 已有实例或存档时，建议先备份再迁移目录。基岩版客户端、服务端和自动更新的支持范围因平台而异。
 
 <details>
 <summary><b>📋 功能支持矩阵</b></summary>
@@ -128,94 +56,56 @@
 
 </details>
 
-## 🚀 快速开始
+## 近期更新
 
-### 📦 下载安装
-
-<a href="https://github.com/Polonium-salts/Open-source-Minecraft-launcher/releases"><img alt="Download" src="https://img.shields.io/badge/前往%20Releases%20下载-2EA043?style=for-the-badge&logo=github&logoColor=white" /></a>
-
-| 系统 | GitHub Actions 生成的文件 |
+| 版本 | 主要变化 |
 | --- | --- |
-| Windows x64 | Setup 安装程序或 portable 便携版，任选其一 |
-| macOS Apple Silicon | DMG 安装映像和 ZIP 压缩包 |
-| Linux x64 | AppImage，运行前需授予执行权限 |
+| **0.3.2** · 下载 | 大文件按连接速度调整并发，镜像持续失败时自动降级。支持分段下载的服务器可复用已完成分片，单个文件失败时保留同批成功文件。 |
+| **0.3.1** · 启动 | 准备阶段可取消，补全后重新检查文件。在线会话失效时提示重新登录，避免误用离线身份。 |
+| **0.3.0** · 联机 | 加入房间后对比游戏版本、加载器、模组文件名、大小和启停状态，再选择要克隆的内容。 |
 
-> [!NOTE]
-> 当前源码版本为 **index 0.2.4**（包清单版本 `0.2.4`）。GitHub Releases 的安装包可能滞后于仓库代码；以 Releases 页面实际提供的版本为准，或按下方方式从源码构建。
->
-> Windows 10 / 11 无需安装 WebView2；Electron 自带 Chromium。暂不支持 Windows 7 / 8 / 8.1。
->
-> macOS（Intel / Apple Silicon）与 Linux（x86_64 / aarch64）可运行 Java 版与 EasyTier 联机；Linux 还支持官方 BDS 服务端，macOS 支持已安装的 MCPELauncher 客户端。
+[开发路线图](docs/launcher-roadmap.md) · [0.2.4 更新记录](docs/changelog-0.2.4.md) · [0.2.3 更新记录](docs/changelog-0.2.3.md)
 
-### 🛠️ 源码构建
+## 界面预览
 
-| 依赖 | 版本 |
-| :-- | :-- |
-| <img src="https://img.shields.io/badge/-Node.js-339933?style=flat-square&logo=nodedotjs&logoColor=white" /> | 推荐 Node.js 24（与 GitHub Actions 一致），最低 22.23.4 |
-| <img src="https://img.shields.io/badge/-Rust-000000?style=flat-square&logo=rust&logoColor=white" /> | 1.85+（edition 2024） |
-| Electron | 22（随项目安装，无需单独配置） |
+<table>
+  <tr>
+    <td width="50%" valign="top"><a href="docs/images/versions.png"><img src="docs/images/versions.png" alt="版本库 · 筛选 Java 版和基岩版实例" width="100%" /></a><br/><b>版本库</b> · 筛选 Java 版和基岩版实例</td>
+    <td width="50%" valign="top"><a href="docs/images/download.png"><img src="docs/images/download.png" alt="游戏下载 · 按版本通道选择安装包" width="100%" /></a><br/><b>游戏下载</b> · 按版本通道选择安装包</td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top"><a href="docs/images/market.png"><img src="docs/images/market.png" alt="模组市场 · 按游戏版本和加载器筛选" width="100%" /></a><br/><b>模组市场</b> · 按游戏版本和加载器筛选</td>
+    <td width="50%" valign="top"><a href="docs/images/mods.png"><img src="docs/images/mods.png" alt="模组管理 · 导入、启用或停用模组" width="100%" /></a><br/><b>模组管理</b> · 导入、启用或停用模组</td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top"><a href="docs/images/version-settings.png"><img src="docs/images/version-settings.png" alt="实例设置 · 为单个版本指定 Java 和内存" width="100%" /></a><br/><b>实例设置</b> · 为单个版本指定 Java 和内存</td>
+    <td width="50%" valign="top"><a href="docs/images/network.png"><img src="docs/images/network.png" alt="下载与网络 · 选择镜像、并发上限和限速" width="100%" /></a><br/><b>下载与网络</b> · 选择镜像、并发上限和限速</td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top"><a href="docs/images/settings.png"><img src="docs/images/settings.png" alt="个性化 · 切换外观、主题配色和主页" width="100%" /></a><br/><b>个性化</b> · 切换外观、主题配色和主页</td>
+    <td width="50%" valign="top"><a href="docs/images/online.png"><img src="docs/images/online.png" alt="联机 · 创建房间或加入好友的世界" width="100%" /></a><br/><b>联机</b> · 创建房间或加入好友的世界</td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top"><a href="docs/images/plugins.png"><img src="docs/images/plugins.png" alt="内置插件 · 查看功能模块的运行状态" width="100%" /></a><br/><b>内置插件</b> · 查看功能模块的运行状态</td>
+    <td width="50%" valign="top"><a href="docs/images/running.png"><img src="docs/images/running.png" alt="游戏运行中 · 查看当前实例并停止游戏" width="100%" /></a><br/><b>游戏运行中</b> · 查看当前实例并停止游戏</td>
+  </tr>
+</table>
 
-```bash
-git clone https://github.com/Polonium-salts/Open-source-Minecraft-launcher.git
-cd Open-source-Minecraft-launcher
-npm ci
-npm run start            # 开发模式（Electron + Rust 核心）
-```
+## 使用指南
 
-一键打包安装包与 OTA 更新文件：
+### 如何安装带依赖的模组
 
-```bash
-npm run package          # 当前平台：安装包 + OTA 元数据
-npm run package:win      # Windows：NSIS + 免安装版
-npm run package:mac      # macOS：DMG + ZIP
-npm run package:linux    # Linux：AppImage
-npm run package:ota      # 只重建 OTA 清单与校验文件
-```
+1. 在「下载 → 模组 (Mods)」搜索模组，例如 Iris Shaders。
+2. 打开项目，选择目标实例，展开对应游戏版本与加载器的构建分组。
+3. 点击「下载」，核对目标实例、前置模组和总下载量。勾选需要的可选项，点击「确认安装」。依赖先安装，主模组最后安装。
+4. 在「版本选择 → 版本设置 → 模组管理」查看安装结果。切换目录隔离模式后，已有模组仍保留在原目录。
 
-产物位于 `release/v<版本>/`，包含带版本号的安装包、`latest*.yml`、`latest.json` 与 `SHA256SUMS.txt`。将整个目录上传到同名 GitHub Release（如 `v0.2.4`）即可用于 OTA 更新。
+### 下载速度慢或中断
 
-> 安装包会内嵌 Rust 核心，macOS 打包还需要 Apple 工具链，因此 Windows / macOS / Linux 必须分别在对应系统上构建。`electron:build:*` 仍可用于本机快速打包；首次构建会编译全部 Rust 依赖，耗时会明显更长。
+在「设置 → 下载与网络」检查下载源、并发上限和全局限速。需要稍后继续时选择**暂停**。服务器不支持分段请求时，启动器会改用单连接，当前文件可能需要从头下载。
 
 <details>
-<summary><b>🧪 检查与测试</b></summary>
-
-```bash
-npm run build                                                        # 类型检查 + 前端构建
-npm test                                                             # 前端、模组匹配、联机与 Electron 测试
-cargo fmt    --manifest-path src-tauri/Cargo.toml -- --check         # 格式
-cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
-cargo test   --manifest-path src-tauri/Cargo.toml                    # Rust 单元测试
-cargo run    --manifest-path src-tauri/Cargo.toml --example smoke -- 1.8.9
-```
-
-</details>
-
-### GitHub Actions 一键发布
-
-[打开发布工作流](https://github.com/Polonium-salts/Open-source-Minecraft-launcher/actions/workflows/release.yml)
-
-将工作流和完整源码提交到 GitHub 默认分支。在 **Actions → 一键打包与发布 → Run workflow** 选择待发布分支，保持“发布到 GitHub Releases”勾选并运行。取消勾选时仅生成可下载的构建产物。
-
-- 标签自动取自 `package.json`，例如 `v0.2.4`。发布新版本前请同步 npm 和 Rust 版本及锁文件。也可直接推送同名版本标签触发发布。
-- Windows x64 生成安装版和便携版，macOS Apple Silicon 生成 DMG 和 ZIP，Linux x64 生成 AppImage。三个平台成功后统一生成 OTA 清单和 SHA256SUMS.txt。
-- 仅发布任务使用 GitHub 自动提供的写入令牌。仓库规则需允许 Actions 创建标签及 Release。已发布的同名版本不会被覆盖。上传中断时可重跑同一提交的失败任务续传草稿。
-- 推送到 main、master 或向其提交 PR 仅构建。默认不提供平台代码签名或 macOS 公证。
-
-## 🧩 扩展系统
-
-扩展系统基于 **Cordis 微内核插件化架构**（`src/core/services/extensions.ts`），每个扩展运行在独立的 `ForkScope` 隔离作用域中；同时支持两种扩展格式，并安装到同一个目录：
-
-- **启动器原生格式**：`manifest.json` + 可选 `background.js` + 可选 `plugin.wasm`（Rust/WASM 协处理器），可提供 `popup.html` 或独立标签页，并支持通过受控 `ctx.on` / `ctx.effect` 直接接入 Cordis 生命周期。
-- **Chrome 扩展格式**：Manifest V2 / V3；读取 `action.default_popup` / `browser_action.default_popup`、`background.service_worker` / `background.scripts`、`_locales` 等字段，提供 `chrome.storage`、`chrome.runtime` 消息、`chrome.notifications` 与 `chrome.i18n` 常用子集。
-
-支持安装 `.zip` / `.crx`、载入已解压目录、生成内置示例、启用 / 停用、导出 ZIP 与卸载；停用、重载或关闭开发者总开关时会自动 `dispose()` 对应 `ForkScope`，释放全部事件监听器与 WASM 实例。扩展控制台会记录后台脚本 `console` 输出、消息处理与 Rust 调用。
-
-- 安装位置：`<游戏目录>/extensions/`（可在设置中查看当前游戏目录）。
-- **安全边界**：扩展在启动器界面进程里执行 JavaScript，**不是浏览器级沙箱**；`.crx` 只剥离容器头，不校验 Chrome 签名链。请只安装可信来源的扩展。
-- **兼容范围**：没有网页上下文，不支持 content script、tabs / windows、网络拦截与页面脚本注入；权限字段仅作展示。
-- 完整开发指南与 API 对照：[docs/extensions.md](docs/extensions.md)。
-
-## 🌐 联机网络
+<summary><b>联机模式与房间资源</b></summary>
 
 联机以内置 [EasyTier](https://easytier.cn) v2.6.4 为内核，提供两种路径：
 
@@ -239,14 +129,37 @@ cargo run    --manifest-path src-tauri/Cargo.toml --example smoke -- 1.8.9
 
 完整网络方案与排障：[docs/multiplayer-network.md](docs/multiplayer-network.md)。
 
-## 🎨 个性化
+</details>
+
+<details>
+<summary><b>个性化与自定义主页</b></summary>
 
 - **版本级个性化**：每个版本可设置预设像素图标或本地图片、分类、别名与描述，并加入收藏夹。
 - **全局外观**：深色 / 浅色 / 跟随系统、自定义强调色、本地 / 网络壁纸、背景与界面不透明度、字体与字间距。
 - **自定义主页**：内置更新新闻、空白、本地 HTML / PCL2 `.xaml` 或联网主页；支持自动刷新与常用 PCL2 控件。
 - **中英双语**：界面语言可在简体中文与 English 之间即时切换。
 
-## 🔄 自动更新
+</details>
+
+<details>
+<summary><b>扩展安装与权限</b></summary>
+
+扩展系统基于 **Cordis 微内核插件化架构**（`src/core/services/extensions.ts`），每个扩展运行在独立的 `ForkScope` 隔离作用域中；同时支持两种扩展格式，并安装到同一个目录：
+
+- **启动器原生格式**：`manifest.json` + 可选 `background.js` + 可选 `plugin.wasm`（Rust/WASM 协处理器），可提供 `popup.html` 或独立标签页，并支持通过受控 `ctx.on` / `ctx.effect` 直接接入 Cordis 生命周期。
+- **Chrome 扩展格式**：Manifest V2 / V3；读取 `action.default_popup` / `browser_action.default_popup`、`background.service_worker` / `background.scripts`、`_locales` 等字段，提供 `chrome.storage`、`chrome.runtime` 消息、`chrome.notifications` 与 `chrome.i18n` 常用子集。
+
+支持安装 `.zip` / `.crx`、载入已解压目录、生成内置示例、启用 / 停用、导出 ZIP 与卸载；停用、重载或关闭开发者总开关时会自动 `dispose()` 对应 `ForkScope`，释放全部事件监听器与 WASM 实例。扩展控制台会记录后台脚本 `console` 输出、消息处理与 Rust 调用。
+
+- 安装位置：`<游戏目录>/extensions/`（可在设置中查看当前游戏目录）。
+- **安全边界**：扩展在启动器界面进程里执行 JavaScript，**不是浏览器级沙箱**；`.crx` 只剥离容器头，不校验 Chrome 签名链。请只安装可信来源的扩展。
+- **兼容范围**：没有网页上下文，不支持 content script、tabs / windows、网络拦截与页面脚本注入；权限字段仅作展示。
+- 完整开发指南与 API 对照：[docs/extensions.md](docs/extensions.md)。
+
+</details>
+
+<details>
+<summary><b>检查启动器更新</b></summary>
 
 在「设置 → 关于启动器 → 软件更新」中检查 GitHub Releases：
 
@@ -255,80 +168,9 @@ cargo run    --manifest-path src-tauri/Cargo.toml --example smoke -- 1.8.9
 - Windows 单文件 / NSIS 与 Linux AppImage 可自动替换并重新启动；macOS 会打开 DMG，由用户完成安装。
 - 只安装由启动器从官方 Releases 下载的更新包。
 
-## 🏗️ 架构
-
-```mermaid
-flowchart LR
-    UI["Astro 7 + React 19 + CerlUI<br/>静态壳 · Islands · i18n"] --> K["渲染进程 Cordis<br/>账户 · 版本库 · 下载 · 安装队列 · 联机 · 启动 · 扩展"]
-    K -->|Electron IPC / 16ms 批量合并| E["Electron 主进程 Cordis<br/>桌面命令 · IPC · 原生核心生命周期"]
-    E -->|line-delimited JSON over stdio| R["Rust 核心进程"]
-    R --> D["分段并发下载 / 镜像 / 校验"]
-    R --> G["Java · 基岩版启动"]
-    R --> M["EasyTier P2P / 中继"]
-    R --> C["Modrinth · CurseForge · MC百科"]
-    K -->|独立 ForkScope 隔离| X["扩展运行时<br/>Chrome MV2/MV3 · Rust/WASM"]
-    E --> U["自动更新<br/>GitHub Releases"]
-```
-
-### 添加内置插件
-
-两个进程各自维护一个 Cordis Context。渲染进程的入口在 **src/core/index.ts**，主进程的入口在 **electron/kernel.cjs**。Rust 继续以独立进程运行，使用标准输入输出传递 JSON 消息。
-
-渲染进程示例，在 createLauncherKernel 返回前注册以下插件，就可以在游戏启动时显示一次通知。
-
-```ts
-ctx.plugin({
-  name: "launch-notice",
-  inject: ["game", "notify"],
-  apply(scope) {
-    scope.on("game/launch", status => {
-      scope.notify.send("success", "游戏已启动", status.versionId ?? undefined);
-    });
-  },
-});
-```
-
-- 用 `scope.on` 订阅事件，用 `scope.effect` 返回定时器、外部监听器等资源的清理函数。调用注册返回值的 `dispose()` 会卸载这个插件。
-- React 组件通过 `useService` 获取服务，通过 `useSnapshot` 读取状态，通过 `useCordisEvent` 订阅事件。游戏、下载、联机日志和账户状态不依赖页面是否挂载。
-- `ctx.installQueue` 串行调度 Java 版和基岩版安装，持久化等待中的任务。`ctx.installer` 在游戏目录可用时接管执行、暂停与取消，`ctx.downloadHistory` 保存最近 40 条记录。无须挂载 React 页面。
-- `ctx.versions` 负责版本校验、修复和删除，`ctx.library` 负责清单和本地扫描，`ctx.game` 负责游戏进程生命周期。
-- `launcherPlugins` 列出默认内置插件。无界面宿主可以用 `createLauncherKernel(api, [SettingsService, DownloadService, VersionService])` 单独装配版本管理及其依赖。后端事件桥始终注册。桌面界面依赖完整配置。进入「扩展管理 → 内置插件」可按功能、名称和 ID 搜索，查看运行状态和依赖关系。此列表仅展示渲染进程中已注册的内置插件，不提供停用与卸载操作。
-- `ctx.multiplayer` 管理联机状态、最近 240 条日志和 EasyTier 启停。联机页与下载页共用安装请求及进度，房间交互和网络探测仍由联机页负责。
-- 主进程内置插件通过 `scope.desktopCommands.register(scope, handlers)` 注册命令。所有渲染进程请求先经过来源检查，只有受信任的主进程代码可以直接使用 `nativeCore`。
-- `npm test` 覆盖桌面命令分发、插件卸载与渲染服务。测试中可以向 `createLauncherKernel` 传入部分后端函数，使用本地替身验证业务流程。
-
-<details>
-<summary><b>📁 目录结构</b></summary>
-
-| 路径 | 职责 |
-| :-- | :-- |
-| `src/core/` | 渲染进程插件注册、服务、类型化事件和 React Hooks |
-| `electron/kernel.cjs` | 主进程插件注册、命令分发、IPC 权限校验和退出清理 |
-| `src/` | Astro 页面入口、React 界面、CerlUI 组件、i18n、扩展运行时与视图 |
-| `src/lib/cssCompat.ts` | 构建期 Chromium 108 CSS 兼容降级插件（`oklch` / `color-mix` 静态转换） |
-| `astro.config.mjs` | Astro 7 静态构建、Vite 分块与 CSS 兼容插件配置 |
-| `electron/` | Electron 主进程、preload、后台日志窗口、Fuse 加固、更新器与打包脚本 |
-| `src-tauri/src/download/` | 分片并发下载引擎、断点续传、校验与结构化错误分类 |
-| `src-tauri/src/minecraft.rs` | Java 版清单与启动 |
-| `src-tauri/src/loaders.rs` | 模组加载器安装 |
-| `src-tauri/src/net.rs` | 网络客户端、镜像容灾与下载入口 |
-| `src-tauri/src/auth.rs` · `java.rs` | 微软账户、LittleSkin 外置登录与 Java 运行时 |
-| `src-tauri/src/content.rs` | Modrinth / CurseForge 内容市场 |
-| `src-tauri/src/bedrock.rs` | Windows 基岩版、Linux BDS、macOS MCPELauncher |
-| `src-tauri/src/multiplayer.rs` | EasyTier P2P / 公益节点、局域网广播与房间资源 |
-| `src-tauri/src/extension.rs` | 扩展安装、清单解析、Chrome 兼容与 WASM |
-| `src-tauri/src/bridge.rs` | Electron ↔ Rust 的 stdio JSON 桥 |
-| `src-tauri/src/platform.rs` | 平台识别与系统兼容检查 |
-| `src/lib/i18n.ts` | 中英双语文案与语言切换 |
-| `src/lib/extensions.ts` | 扩展运行时、Cordis `ForkScope` 管理与 `chrome.*` 兼容层 |
-| `src/lib/multiplayerHealth.ts` | 房间健康监控 |
-| `docs/` | 官网、截图、扩展开发与联机网络文档 |
-
-<sub>`src-tauri/` 仅为沿用的 Rust 工程路径，运行时已不再使用 Tauri。</sub>
-
 </details>
 
-## ❓ FAQ
+## 常见问题
 
 <details>
 <summary><b>🔐 必须有正版账号吗？</b></summary>
@@ -388,6 +230,151 @@ Windows 支持商店 / GDK / UWP 基岩版客户端与 BDS。Linux 支持 Mojang
 当前构建未代码签名，SmartScreen 可能提示未知发布者。请核对下载来源或自行构建；不要从第三方链接绕过安全检查。
 </details>
 
+## 源码构建
+
+桌面外壳使用 Electron，前端使用 Astro、React 和 [Cerl-UI](https://github.com/Cerlesse-studio/Cerl-UI)，Rust 核心负责下载、启动和联机。开发环境推荐 Node.js 24 和 Rust 1.85+（edition 2024）。Electron 随 npm 依赖安装。
+
+```bash
+git clone https://github.com/Polonium-salts/Open-source-Minecraft-launcher.git
+cd Open-source-Minecraft-launcher
+npm ci
+npm run start            # 开发模式（Electron + Rust 核心）
+```
+
+<details>
+<summary><b>本地打包与 OTA 文件</b></summary>
+
+```bash
+npm run package          # 当前平台：安装包 + OTA 元数据
+npm run package:win      # Windows：NSIS + 免安装版
+npm run package:mac      # macOS：DMG + ZIP
+npm run package:linux    # Linux：AppImage
+npm run package:ota      # 只重建 OTA 清单与校验文件
+```
+
+产物位于 `release/v<版本>/`，包含带版本号的安装包、`latest*.yml`、`latest.json` 与 `SHA256SUMS.txt`。将整个目录上传到同名 GitHub Release（如 `v0.3.2`）即可用于 OTA 更新。
+
+> 安装包会内嵌 Rust 核心，macOS 打包还需要 Apple 工具链，因此 Windows / macOS / Linux 必须分别在对应系统上构建。`electron:build:*` 仍可用于本机快速打包；首次构建会编译全部 Rust 依赖，耗时会明显更长。
+
+</details>
+
+<details>
+<summary><b>🧪 检查与测试</b></summary>
+
+```bash
+npm run build                                                        # 类型检查 + 前端构建
+npm test                                                             # 前端、模组匹配、联机与 Electron 测试
+cargo fmt    --manifest-path src-tauri/Cargo.toml -- --check         # 格式
+cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+cargo test   --manifest-path src-tauri/Cargo.toml                    # Rust 单元测试
+cargo run    --manifest-path src-tauri/Cargo.toml --example smoke -- 1.8.9
+```
+
+</details>
+
+<details>
+<summary><b>GitHub Actions 多平台发布</b></summary>
+
+[打开发布工作流](https://github.com/Polonium-salts/Open-source-Minecraft-launcher/actions/workflows/release.yml)
+
+将工作流和完整源码提交到 GitHub 默认分支。在 **Actions → 一键打包与发布 → Run workflow** 选择待发布分支，保持“发布到 GitHub Releases”勾选并运行。取消勾选时仅生成可下载的构建产物。
+
+- 标签自动取自 `package.json`，例如 `v0.3.2`。发布新版本前请同步 npm 和 Rust 版本及锁文件。也可直接推送同名版本标签触发发布。
+- Windows x64 生成安装版和便携版，macOS Apple Silicon 生成 DMG 和 ZIP，Linux x64 生成 AppImage。三个平台成功后统一生成 OTA 清单和 SHA256SUMS.txt。
+- 仅发布任务使用 GitHub 自动提供的写入令牌。仓库规则需允许 Actions 创建标签及 Release。已发布的同名版本不会被覆盖。上传中断时可重跑同一提交的失败任务续传草稿。
+- 推送到 main、master 或向其提交 PR 仅构建。默认不提供平台代码签名或 macOS 公证。
+
+</details>
+
+<details>
+<summary><b>架构与内置插件开发</b></summary>
+
+```mermaid
+flowchart LR
+    UI["Astro 7 + React 19 + CerlUI<br/>静态壳 · Islands · i18n"] --> K["渲染进程 Cordis<br/>账户 · 版本库 · 下载 · 安装队列 · 联机 · 启动 · 扩展"]
+    K -->|Electron IPC / 16ms 批量合并| E["Electron 主进程 Cordis<br/>桌面命令 · IPC · 原生核心生命周期"]
+    E -->|line-delimited JSON over stdio| R["Rust 核心进程"]
+    R --> D["分段并发下载 / 镜像 / 校验"]
+    R --> G["Java · 基岩版启动"]
+    R --> M["EasyTier P2P / 中继"]
+    R --> C["Modrinth · CurseForge · MC百科"]
+    K -->|独立 ForkScope 隔离| X["扩展运行时<br/>Chrome MV2/MV3 · Rust/WASM"]
+    E --> U["自动更新<br/>GitHub Releases"]
+```
+
+### 添加内置插件
+
+两个进程各自维护一个 Cordis Context。渲染进程的入口在 **src/core/index.ts**，主进程的入口在 **electron/kernel.cjs**。Rust 继续以独立进程运行，使用标准输入输出传递 JSON 消息。
+
+渲染进程示例，在 createLauncherKernel 返回前注册以下插件，就可以在游戏启动时显示一次通知。
+
+```ts
+ctx.plugin({
+  name: "launch-notice",
+  inject: ["game", "notify"],
+  apply(scope) {
+    scope.on("game/launch", status => {
+      scope.notify.send("success", "游戏已启动", status.versionId ?? undefined);
+    });
+  },
+});
+```
+
+- 用 `scope.on` 订阅事件，用 `scope.effect` 返回定时器、外部监听器等资源的清理函数。调用注册返回值的 `dispose()` 会卸载这个插件。
+- React 组件通过 `useService` 获取服务，通过 `useSnapshot` 读取状态，通过 `useCordisEvent` 订阅事件。游戏、下载、联机日志和账户状态不依赖页面是否挂载。
+- `ctx.installQueue` 串行调度 Java 版和基岩版安装，持久化等待中的任务。`ctx.installer` 在游戏目录可用时接管执行、暂停与取消，`ctx.downloadHistory` 保存最近 40 条记录。无须挂载 React 页面。
+- `ctx.versions` 负责版本校验、修复和删除，`ctx.library` 负责清单和本地扫描，`ctx.game` 负责游戏进程生命周期。
+- `launcherPlugins` 列出默认内置插件。无界面宿主可以用 `createLauncherKernel(api, [SettingsService, DownloadService, VersionService])` 单独装配版本管理及其依赖。后端事件桥始终注册。桌面界面依赖完整配置。进入「扩展管理 → 内置插件」可按功能、名称和 ID 搜索，查看运行状态和依赖关系。此列表仅展示渲染进程中已注册的内置插件，不提供停用与卸载操作。
+- `ctx.multiplayer` 管理联机状态、最近 240 条日志和 EasyTier 启停。联机页与下载页共用安装请求及进度，房间交互和网络探测仍由联机页负责。
+- 主进程内置插件通过 `scope.desktopCommands.register(scope, handlers)` 注册命令。所有渲染进程请求先经过来源检查，只有受信任的主进程代码可以直接使用 `nativeCore`。
+- `npm test` 覆盖桌面命令分发、插件卸载与渲染服务。测试中可以向 `createLauncherKernel` 传入部分后端函数，使用本地替身验证业务流程。
+
+</details>
+
+<details>
+<summary><b>📁 目录结构</b></summary>
+
+| 路径 | 职责 |
+| :-- | :-- |
+| `src/core/` | 渲染进程插件注册、服务、类型化事件和 React Hooks |
+| `electron/kernel.cjs` | 主进程插件注册、命令分发、IPC 权限校验和退出清理 |
+| `src/` | Astro 页面入口、React 界面、CerlUI 组件、i18n、扩展运行时与视图 |
+| `src/lib/cssCompat.ts` | 构建期 Chromium 108 CSS 兼容降级插件（`oklch` / `color-mix` 静态转换） |
+| `astro.config.mjs` | Astro 7 静态构建、Vite 分块与 CSS 兼容插件配置 |
+| `electron/` | Electron 主进程、preload、后台日志窗口、Fuse 加固、更新器与打包脚本 |
+| `src-tauri/src/download/` | 分片并发下载引擎、断点续传、校验与结构化错误分类 |
+| `src-tauri/src/minecraft.rs` | Java 版清单与启动 |
+| `src-tauri/src/loaders.rs` | 模组加载器安装 |
+| `src-tauri/src/net.rs` | 网络客户端、镜像容灾与下载入口 |
+| `src-tauri/src/auth.rs` · `java.rs` | 微软账户、LittleSkin 外置登录与 Java 运行时 |
+| `src-tauri/src/content.rs` | Modrinth / CurseForge 内容市场 |
+| `src-tauri/src/bedrock.rs` | Windows 基岩版、Linux BDS、macOS MCPELauncher |
+| `src-tauri/src/multiplayer.rs` | EasyTier P2P / 公益节点、局域网广播与房间资源 |
+| `src-tauri/src/extension.rs` | 扩展安装、清单解析、Chrome 兼容与 WASM |
+| `src-tauri/src/bridge.rs` | Electron ↔ Rust 的 stdio JSON 桥 |
+| `src-tauri/src/platform.rs` | 平台识别与系统兼容检查 |
+| `src/lib/i18n.ts` | 中英双语文案与语言切换 |
+| `src/lib/extensions.ts` | 扩展运行时、Cordis `ForkScope` 管理与 `chrome.*` 兼容层 |
+| `src/lib/multiplayerHealth.ts` | 房间健康监控 |
+| `docs/` | 官网、截图、扩展开发与联机网络文档 |
+
+<sub>`src-tauri/` 仅为沿用的 Rust 工程路径，运行时已不再使用 Tauri。</sub>
+
+</details>
+
+## 已知限制
+
+- **扩展不是安全沙箱**：只安装可信扩展；Chrome 扩展仅兼容常用 API 子集，没有 content script、tabs、网络拦截等网页能力。
+- **纯 P2P 依赖公网 IPv6**：公益节点模式需要第三方 EasyTier 节点，节点可用性与线路质量不由本项目保证。
+- **macOS / Linux 未完整真机回归**：Java 版、EasyTier 与 Linux BDS 已实现；macOS 无官方 BDS，Linux BDS 仅官方 `bin-linux`（Ubuntu x86_64）。
+- **预编译包可能滞后**：GitHub Releases 的版本可能落后于仓库 `v0.3.2` 代码。
+- **未代码签名**：Windows / macOS 可能提示未知发布者或无法验证开发者。
+- **PCL2 主页为部分兼容**：无法还原的 XAML 元素会在主页标题旁标记，未支持的动作会提示「暂不支持」。
+
+## 参与贡献
+
+欢迎 [提交 Issue](https://github.com/Polonium-salts/Open-source-Minecraft-launcher/issues) 或 PR；界面改动请附截图，行为变更请同步更新 README、官网或相关文档。
+
 <details>
 <summary>历史版本更新记录（0.2.1、0.1.9、0.1.4）</summary>
 
@@ -444,25 +431,7 @@ Windows 支持商店 / GDK / UWP 基岩版客户端与 BDS。Linux 支持 Mojang
 
 </details>
 
-## ⚠️ 已知限制
-
-- **扩展不是安全沙箱**：只安装可信扩展；Chrome 扩展仅兼容常用 API 子集，没有 content script、tabs、网络拦截等网页能力。
-- **纯 P2P 依赖公网 IPv6**：公益节点模式需要第三方 EasyTier 节点，节点可用性与线路质量不由本项目保证。
-- **macOS / Linux 未完整真机回归**：Java 版、EasyTier 与 Linux BDS 已实现；macOS 无官方 BDS，Linux BDS 仅官方 `bin-linux`（Ubuntu x86_64）。
-- **预编译包可能滞后**：GitHub Releases 的版本可能落后于仓库 `index 0.2.4` 代码。
-- **未代码签名**：Windows / macOS 可能提示未知发布者或无法验证开发者。
-- **PCL2 主页为部分兼容**：无法还原的 XAML 元素会在主页标题旁标记，未支持的动作会提示「暂不支持」。
-
-## 🤝 贡献
-
-```mermaid
-flowchart LR
-    A["🍴 Fork"] --> B["🌿 feat/xxx 分支"] --> C["✅ build + test"] --> D["📬 Pull Request"]
-```
-
-欢迎 [提交 Issue](https://github.com/Polonium-salts/Open-source-Minecraft-launcher/issues) 或 PR；界面改动请附截图，行为变更请同步更新 README、官网或相关文档。
-
-## 💖 致谢
+## 致谢
 
 <p>
   <a href="https://www.electronjs.org/"><img src="https://img.shields.io/badge/Electron-47848F?style=flat-square&logo=electron&logoColor=white" /></a>
