@@ -76,7 +76,14 @@ export class InstallerService extends Service {
   private async cancel(session: Session, cleanup: boolean) {
     try {
       const stopped = await this.ctx.downloads.cancelInstall(cleanup);
-      if (!stopped) throw new Error("没有可中断的安装任务");
+      if (!stopped) {
+        // Completion can win the race with a pause click. Let execute() report its result.
+        if (this.current === session) {
+          session.interruption = undefined;
+          if (!cleanup) this.ctx.downloadHistory.remove("paused-" + installLabel(session.task) + "-" + session.started);
+        }
+        return;
+      }
       if (!this.disposed) this.ctx.notify.send("info", cleanup ? "下载已取消" : "下载已暂停", installLabel(session.task));
     } catch (error) {
       if (this.disposed) return;

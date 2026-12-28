@@ -835,14 +835,10 @@ export function DownloadCatalogView({
               key={cat.id}
               type="button"
               onClick={() => setActiveCategory(cat.id)}
-              className={cn(
-                "flex h-9 items-center gap-2 rounded-lg px-3.5 text-[12.5px] font-medium transition-colors",
-                isActive
-                  ? "border border-primary/35 bg-primary/10 text-primary shadow-sm"
-                  : "text-muted-foreground hover:bg-muted/30 hover:text-foreground",
-              )}
+              aria-pressed={isActive}
+              className="cerl-nav-choice flex items-center gap-2 px-3.5"
             >
-              <Icon className={cn("size-3.5", isActive ? "text-primary" : "text-muted-foreground")} />
+              <Icon className="size-3.5" />
               <span>{cat.label}</span>
             </button>
           );

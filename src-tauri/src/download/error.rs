@@ -176,6 +176,16 @@ impl DownloadError {
     /// 结果是"文件只剩几个分片时网络一抖，整条镜像链被禁用，后面的文件
     /// 全部落到最后一个最慢的源上，速度掉到几十 KB/s"。这类失败应该只
     /// 降权（`fail_count`），不应把源从后续文件里摘掉。
+    /// Local write failures are independent of the selected mirror.
+    pub fn is_storage_failure(&self) -> bool {
+        matches!(self, Self::CreateDir { .. } | Self::CreatePart { .. }
+            | Self::WritePart { .. } | Self::CreateSegmentFile { .. }
+            | Self::Preallocate { .. } | Self::OpenSegmentFile { .. }
+            | Self::SegmentSeek { .. } | Self::SegmentWrite { .. }
+            | Self::SegmentFlush { .. } | Self::CommitRename { .. }
+            | Self::MetaWrite { .. })
+    }
+
     pub fn is_line_quality(&self) -> bool {
         match self {
             DownloadError::Stalled { .. }

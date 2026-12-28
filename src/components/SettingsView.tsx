@@ -2021,13 +2021,16 @@ export function SettingsView({
               <div className="space-y-3">
                 <div className="flex items-end justify-between gap-3">
                   <Label className="text-[11px] font-normal text-muted-foreground">
-                    并发线程数
+                    下载并发上限
                   </Label>
                   <span className="font-mono text-base font-semibold text-primary">
                     {settings.downloadThreads} <span className="text-[11px] font-normal text-muted-foreground">线程</span>
                   </span>
                 </div>
 
+                <p className="text-xs leading-5 text-muted-foreground">
+                  大文件会按连接速度调整并发。服务器支持分段下载时，暂停后可从已完成的分片继续。
+                </p>
                 <Slider
                   min={1}
                   max={64}
@@ -2060,7 +2063,7 @@ export function SettingsView({
                 <div className="space-y-2 border-t border-border/50 pt-3">
                   <div className="flex items-center justify-between gap-3">
                     <Label className="text-[11px] font-normal text-muted-foreground">
-                      全局下载限速（PCL2 NetTaskSpeedLimitHigh）
+                      全局下载限速
                     </Label>
                     <div className="flex items-center gap-1.5">
                       <Input
@@ -3089,7 +3092,7 @@ export function SettingsView({
                             ? updateInfo.currentVersion.startsWith("index ")
                               ? updateInfo.currentVersion
                               : `index ${updateInfo.currentVersion}`
-                            : "index 0.3.0")}
+                            : "index 0.3.2")}
                       </span>
                       {updateInfo?.available && updateInfo.latestVersion ? (
                         <span className="ml-2 font-mono text-[11px] text-primary">
@@ -3295,7 +3298,7 @@ export function SettingsView({
                 <div className="flex items-center justify-between rounded-lg border border-border/50 bg-muted/15 p-2.5">
                   <span className="text-[11.5px] text-muted-foreground">名称与版本</span>
                   <span className="font-mono text-[12px] font-medium text-foreground">
-                    Open-source-Minecraft-launcher {systemInfo?.launcherVersion ?? "index 0.3.0"}
+                    Open-source-Minecraft-launcher {systemInfo?.launcherVersion ?? "index 0.3.2"}
                   </span>
                 </div>
 
@@ -3498,7 +3501,7 @@ export function SettingsView({
 
       <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-border/50 pt-4 text-[10px] text-muted-foreground/60">
         <span className="font-mono">
-          Open-source-Minecraft-launcher {systemInfo?.launcherVersion ?? "index 0.3.0"}
+          Open-source-Minecraft-launcher {systemInfo?.launcherVersion ?? "index 0.3.2"}
         </span>
         <span>MIT License</span>
       </footer>

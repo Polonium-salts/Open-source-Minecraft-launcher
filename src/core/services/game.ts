@@ -11,6 +11,8 @@ export class GameService extends Service {
   readonly state = new Snapshot<RuntimeView>({ status: "idle" });
   private visibility: LauncherVisibility = "keep";
   private launching = false;
+  private cancelled = false;
+  private spawning = false;
   private disposed = false;
 
   constructor(ctx: Context) { super(ctx, "game", true); }
@@ -19,11 +21,14 @@ export class GameService extends Service {
     this.ctx.on("backend/game-status", (status) => {
       const { state, ...detail } = status;
       const previous = this.state.read();
+      // A failed attempt can still be repaired. The launch promise owns its final idle state.
+      if (this.launching && previous.status === "preparing" && state === "idle") return;
       this.state.publish({ status: state, ...detail });
       if (state === "running" && (previous.status !== "running" ||
           (detail.pid != null && previous.pid != null && detail.pid !== previous.pid))) {
         this.ctx.emit("game/launch", status);
       }
+      if (detail.detail?.startsWith("[GAME_006]")) this.log(detail.detail);
       if (state !== "preparing") this.ctx.emit("game/progress", null);
       if (state === "running" && detail.windowVisible !== false) this.applyVisibility(this.visibility);
       if (state === "idle") this.restoreWindow();
@@ -51,7 +56,31 @@ export class GameService extends Service {
     this.visibility = "keep";
   }
 
-  stopGame = () => this.ctx.backend.api.stopGame();
+  async stopGame() {
+    if (this.launching && this.state.read().status === "preparing") {
+      this.cancelled = true;
+      const current = this.state.read();
+      this.state.publish({ ...current, detail: "正在取消启动…" });
+      this.ctx.emit("game/progress", null);
+      this.log("正在取消启动，等待当前文件操作完成");
+      // File repair shares the download queue. Never abort an unrelated install.
+      if (!this.spawning) return;
+    }
+    await this.ctx.backend.api.stopGame();
+  }
+
+  private async spawn(request: LaunchRequest) {
+    this.spawning = true;
+    try {
+      await this.ctx.backend.api.launchGame(request);
+    } finally {
+      this.spawning = false;
+    }
+  }
+
+  private ensureActive() {
+    if (this.cancelled || this.disposed) throw new Error("[USER_001] 已取消启动");
+  }
 
   async launchBedrock(versionId?: string, root?: string, playerName?: string, visibility: LauncherVisibility = "keep") {
     const message = await this.ctx.backend.api.launchBedrock(
@@ -74,7 +103,7 @@ export class GameService extends Service {
     this.preparing(versionId, "正在补全依赖库与游戏文件", "files");
     this.log("开始补全 " + versionId + " 的游戏文件，" + reason);
     const result = await this.ctx.versions.repair(root, versionId);
-    if (this.disposed) return;
+    this.ensureActive();
     this.ctx.notify.send("success", "游戏文件已补全", "已检查并补齐 " + result.libraries + " 个依赖库");
     this.log(versionId + " 自动补全完成，继续启动。");
     this.preparing(versionId, "检查 Java 并启动");
@@ -83,40 +112,44 @@ export class GameService extends Service {
   async launch(request: LaunchRequest): Promise<boolean> {
     if (this.disposed || this.launching || this.state.read().status !== "idle") return false;
     this.launching = true;
+    this.cancelled = false;
     const { versionId, root } = request;
-    const api = this.ctx.backend.api;
     let title = "启动失败";
     try {
       this.visibility = request.launcherVisibility ?? "keep";
       this.preparing(versionId, "正在检查游戏文件与 Java");
       this.log("准备启动 Minecraft " + versionId + "…");
       if (request.offline) this.log("离线模式可用于单人游戏和离线服务器。");
-      const check = await this.ctx.versions.check(root, versionId).catch(error => {
-        if (!this.disposed) this.log("启动前文件检查跳过：" + String(error));
-        return null;
-      });
-      if (this.disposed) return false;
-      if (check?.missingCount) {
+      title = "游戏文件检查失败";
+      const check = await this.ctx.versions.check(root, versionId);
+      this.ensureActive();
+      if (check.missingCount) {
         title = "自动补全游戏文件失败";
         this.ctx.notify.send("info", "检测到游戏文件缺失", "正在补全 " + check.missingCount + " 个文件");
         await this.repair(request, "启动前检查发现缺失文件");
-        if (this.disposed) return false;
+        this.ensureActive();
       }
       title = "启动失败";
       try {
-        await api.launchGame(request);
+        await this.spawn(request);
       } catch (error) {
-        if (this.disposed || !/游戏依赖不完整|原生库缺失|客户端 jar 为空或下载不完整/i.test(String(error))) throw error;
+        this.ensureActive();
+        if (check.missingCount || !/\[GAME_00[123]\]/.test(String(error))) throw error;
         title = "自动补全后启动失败";
         await this.repair(request, String(error).slice(0, 120));
-        if (this.disposed) return false;
-        await api.launchGame(request);
+        this.ensureActive();
+        title = "启动失败";
+        await this.spawn(request);
       }
-      return !this.disposed;
+      return !this.disposed && !this.cancelled;
     } catch (error) {
       if (!this.disposed) {
         this.state.publish({ status: "idle" });
         this.ctx.emit("game/progress", null);
+        if (this.cancelled || String(error).includes("[USER_001]")) {
+          this.log("已取消启动");
+          return false;
+        }
         this.ctx.notify.send("error", title, String(error));
         this.log(title + "：" + String(error));
       }

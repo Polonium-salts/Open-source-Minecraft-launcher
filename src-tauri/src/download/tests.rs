@@ -283,6 +283,7 @@ async fn resumes_without_refetching_completed_segments() {
         first.flush().unwrap();
     }
     let meta = ResumeMeta {
+        identity: format!("sha1:{digest}"),
         total,
         segments: segments.clone(),
         completed: vec![0],
@@ -330,6 +331,7 @@ async fn restarts_when_partial_file_is_missing() {
 
     // 只有旁车文件、没有对应的 `.part`：应判为无效进度。
     let meta = ResumeMeta {
+        identity: "missing".into(),
         total,
         segments: compute_segments(total, 4),
         completed: vec![0, 1],
@@ -558,4 +560,89 @@ fn large_files_queue_more_ranges_without_tiny_fragments() {
     let plan = compute_segments(512 * 1024 * 1024, 8);
     assert!(plan.len() > 8);
     assert_eq!(compute_segments(1024 * 1024, 64).len(), 2);
+}
+
+#[tokio::test]
+async fn wrong_digest_switches_mirror_and_replaces_only_verified_data() {
+    use sha1::{Digest, Sha1};
+    let good = Arc::new(fixture_bytes(100_000));
+    let digest = format!("{:x}", Sha1::digest(good.as_slice()));
+    let bad = spawn_range_server(Arc::new(vec![42; good.len()]), false, false).await;
+    let healthy = spawn_range_server(good.clone(), false, false).await;
+    let dest = clean_fixture("corrupt-mirror.jar");
+    std::fs::write(&dest, b"keep").unwrap();
+    let failed = download(DownloadRequest::new(&bad.url, &dest)
+        .threads(1).sha1(Some(&digest)).sources(vec![bad.url.clone()])).await;
+    assert!(failed.is_err());
+    assert_eq!(std::fs::read(&dest).unwrap(), b"keep");
+    let retries = AtomicU64::new(0);
+    download(DownloadRequest::new(&bad.url, &dest)
+        .threads(1).sha1(Some(&digest)).retry_counter(Some(&retries))
+        .sources(vec![bad.url.clone(), healthy.url.clone()])).await.unwrap();
+    assert_eq!(retries.load(AtomicOrdering::Relaxed), 1);
+    assert_eq!(std::fs::read(dest).unwrap(), *good);
+}
+
+#[tokio::test]
+async fn equal_size_different_identity_restarts_stale_ranges() {
+    let payload = Arc::new(fixture_bytes(2_000_000));
+    let server = spawn_range_server(payload.clone(), true, false).await;
+    let dest = clean_fixture("stale-range.bin");
+    let part = part_path(&dest);
+    let total = payload.len() as u64;
+    let segments = compute_segments(total, 2);
+    let meta = ResumeMeta {
+        identity: "url:old".into(),
+        total,
+        completed: vec![0],
+        done_bytes: segments[0].1 + 1,
+        segments,
+    };
+    std::fs::write(&part, vec![0; payload.len()]).unwrap();
+    super::resume::write_resume_meta(&part, &meta).await.unwrap();
+    download(DownloadRequest::new(&server.url, &dest).size(Some(total))
+        .resume(true).threads(1).sources(vec![server.url.clone()])).await.unwrap();
+    assert_eq!(std::fs::read(&dest).unwrap(), *payload);
+    assert!(!resume_meta_path(&part).exists());
+}
+
+#[tokio::test]
+async fn unavailable_source_does_not_truncate_resume_checkpoint() {
+    let dest = clean_fixture("preserve-progress.bin");
+    let part = part_path(&dest);
+    let meta = ResumeMeta {
+        identity: "sha1:fixture".into(),
+        total: 100_000,
+        completed: vec![0],
+        done_bytes: 50_000,
+        segments: vec![(0, 49_999), (50_000, 99_999)],
+    };
+    std::fs::write(&part, vec![7; 100_000]).unwrap();
+    super::resume::write_resume_meta(&part, &meta).await.unwrap();
+    let dead = dead_source_url().await;
+    let result = download(DownloadRequest::new(&dead, &dest)
+        .resume(true).size(Some(meta.total)).threads(1).sources(vec![dead.clone()])).await;
+    assert!(result.is_err());
+    assert_eq!(resume_progress(&dest), Some(50_000));
+    assert_eq!(std::fs::read(&part).unwrap(), vec![7; 100_000]);
+}
+
+#[tokio::test]
+async fn unsolicited_partial_body_is_not_a_complete_download() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/bad", listener.local_addr().unwrap());
+    let task = tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let mut buf = [0; 1024];
+            let _ = socket.read(&mut buf).await;
+            let _ = socket.write_all(b"HTTP/1.1 206 Partial Content\r\nContent-Length: 3\r\nContent-Range: bytes 0-2/10\r\nConnection: close\r\n\r\nabc").await;
+        }
+    });
+    let dest = clean_fixture("unexpected-partial.bin");
+    let result = download(DownloadRequest::new(&url, &dest).threads(1)
+        .sources(vec![url.clone()])).await;
+    task.abort();
+    assert!(result.is_err());
+    assert!(!dest.exists());
 }

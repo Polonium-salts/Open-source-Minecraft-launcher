@@ -2026,7 +2026,7 @@ impl DownloadTracker {
 
     fn emit_throttled(&self, stage: &str, done: u64, total: u64, detail: impl Into<String>) {
         let should_emit = if let Ok(mut last) = self.last_emit.lock() {
-            if last.elapsed() >= Duration::from_millis(90) {
+            if last.elapsed() >= Duration::from_millis(120) {
                 *last = Instant::now();
                 true
             } else {
@@ -2061,12 +2061,18 @@ async fn download_jobs_with_tracker(
 
     let done = Arc::new(AtomicU64::new(0));
     let skipped = Arc::new(AtomicU64::new(0));
+    // Large transfers start early, but keep workers available for small assets.
+    let mut jobs = jobs;
+    jobs.sort_by_key(|job| job.size.unwrap_or(0));
+    let failures = Arc::new(Mutex::new(Vec::<String>::new()));
     let queue = Arc::new(Mutex::new(VecDeque::from(jobs)));
     let worker_count = concurrency.clamp(1, 64).min(total as usize).max(1);
 
     let mut workers = Vec::with_capacity(worker_count);
     for idx in 1..=worker_count {
         let worker_id = worker_offset + idx;
+        let failures = failures.clone();
+        let large_first = idx <= worker_count.div_ceil(4);
         let queue = queue.clone();
         let tracker = tracker.clone();
         let done = done.clone();
@@ -2078,7 +2084,7 @@ async fn download_jobs_with_tracker(
             loop {
                 let job = {
                     let mut guard = queue.lock().map_err(|_| "下载队列状态异常".to_string())?;
-                    guard.pop_front()
+                    if large_first { guard.pop_back() } else { guard.pop_front() }
                 };
                 let Some(job) = job else {
                     break;
@@ -2165,12 +2171,11 @@ async fn download_jobs_with_tracker(
                             .sha1(job.sha1.as_deref())
                             .size(job.size)
                             .threads(file_threads)
+                            .resume(job.size.is_none_or(|n| n >= download::MIN_MULTITHREAD_SIZE))
                             .retry_counter(Some(&tracker.retried_files))
                             .on_progress(&mut on_progress),
                     )
-                    .await
-                    .map_err(|err| err.to_string());
-
+                    .await;
                     match downloaded_res {
                         Ok(bytes) => {
                             file_bytes = bytes;
@@ -2186,7 +2191,9 @@ async fn download_jobs_with_tracker(
                                 error: None,
                             });
                         }
-                        Err(err) => {
+                        Err(error) => {
+                            let storage_failure = error.is_storage_failure();
+                            let err = error.to_string();
                             tracker.set_worker_task(worker_id, None);
                             tracker.push_file_log(InstallFileLog {
                                 stage: stage.clone(),
@@ -2198,7 +2205,14 @@ async fn download_jobs_with_tracker(
                                 elapsed_ms: started_at.elapsed().as_millis() as u64,
                                 error: Some(err.clone()),
                             });
-                            return Err(err);
+                            if storage_failure { return Err(err); }
+                            let mut failed = failures.lock().map_err(|_| "下载失败队列不可用".to_string())?;
+                            failed.push(format!("{name}: {err}"));
+                            // Bound work when offline; an isolated error must not cancel the batch.
+                            if failed.len() >= 16 {
+                                return Err(format!("已有 16 个文件失败，请检查网络。首个错误：{}", failed[0]));
+                            }
+                            continue;
                         }
                     }
                 } else {
@@ -2237,7 +2251,13 @@ async fn download_jobs_with_tracker(
         });
     }
 
-    if let Err(err) = try_join_all(workers).await {
+    let outcome = try_join_all(workers).await.and_then(|_| {
+        let failed = failures.lock().map_err(|_| "下载失败队列不可用".to_string())?;
+        if failed.is_empty() { return Ok(()); }
+        Err(format!("{} 个文件下载失败，已保留成功文件：{}", failed.len(),
+            failed.iter().take(3).cloned().collect::<Vec<_>>().join("；")))
+    });
+    if let Err(err) = outcome {
         tracker.set_stage_status(stage, "error");
         // 失败时也把刚记录的文件日志（含具体错误）送出去，否则用户只能看到
         // 一个笼统的失败提示，无法知道是哪个文件、哪个镜像出错。
@@ -2489,7 +2509,7 @@ async fn prepare_assets_plan(
             dest: objects_dir.join(prefix).join(hash),
             sha1: Some(hash.clone()),
             size: Some(object.size),
-            verify_existing: false,
+            verify_existing: true,
         });
     }
     jobs.sort_by(|a, b| a.dest.cmp(&b.dest));
@@ -2718,6 +2738,7 @@ async fn download_client_with_tracker(
             .sha1(client.sha1.as_deref())
             .size(client.size)
             .threads(client_threads)
+            .resume(true)
             .retry_counter(Some(&tracker.retried_files))
             .on_progress(&mut on_progress),
     )
@@ -4598,13 +4619,13 @@ fn build_launch_spec(
         }
     };
     if !client_jar.is_file() {
-        return Err("客户端 jar 不存在，请重新安装该版本".to_string());
+        return Err("[GAME_001] 客户端 jar 不存在，请重新安装该版本".to_string());
     }
     if std::fs::metadata(&client_jar)
         .map(|meta| meta.len() == 0)
         .unwrap_or(true)
     {
-        return Err("客户端 jar 为空或下载不完整，请在下载页重新安装该版本".to_string());
+        return Err("[GAME_002] 客户端 jar 为空或下载不完整，请在下载页重新安装该版本".to_string());
     }
 
     let version_isolation = request.version_isolation.as_deref().unwrap_or("all");
@@ -4699,7 +4720,7 @@ fn build_launch_spec(
         .collect();
     if !missing_files.is_empty() {
         return Err(format!(
-            "游戏依赖不完整，缺少：{}。请在下载页重新安装 {}。",
+            "[GAME_001] 游戏依赖不完整，缺少：{}。请在下载页重新安装 {}。",
             missing_files.join("、"),
             version.id
         ));
@@ -4734,7 +4755,7 @@ fn build_launch_spec(
     }
     if !has_native_binaries(&natives_dir) {
         return Err(format!(
-            "原生库缺失，无法启动 {}。请在下载页重新安装该版本。",
+            "[GAME_003] 原生库缺失，无法启动 {}。请在下载页重新安装该版本。",
             version.id
         ));
     }
@@ -6973,6 +6994,39 @@ pub fn install_java_world_file(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn download_batch_retains_successes_after_one_failure() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let root = std::env::temp_dir().join(format!("osml-batch-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut buf = [0; 1024];
+                let _ = socket.read(&mut buf).await;
+                let response = if buf.starts_with(b"GET /bad ") {
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                } else {
+                    "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+                };
+                let _ = socket.write_all(response.as_bytes()).await;
+            }
+        });
+        let jobs = [("good", 2), ("bad", 3)].into_iter().map(|(name, size)| FileJob {
+            dest: root.join(name), url: format!("http://{addr}/{name}"),
+            size: Some(size), sha1: None, verify_existing: true,
+        }).collect();
+        let tracker = DownloadTracker::new("fixture", 1, false, Arc::new(|_| {}));
+        let result = download_jobs_with_tracker(jobs, "assets", &tracker, 1, 0, None).await;
+        server.abort();
+        assert!(result.unwrap_err().contains("bad"));
+        assert_eq!(std::fs::read(root.join("good")).unwrap(), b"ok");
+        assert!(!root.join("bad").exists());
+        let _ = std::fs::remove_file(root.join("good"));
+        let _ = std::fs::remove_dir(root);
+    }
 
     #[test]
     fn substitutes_known_and_unknown_arguments() {

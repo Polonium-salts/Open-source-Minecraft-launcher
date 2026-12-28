@@ -1,11 +1,12 @@
 # Windows x64. Both inputs must be unpacked electron-builder outputs.
 param([Parameter(Mandatory)][string]$PreviousDir,
-      [Parameter(Mandatory)][string]$PreviousVersion)
+      [Parameter(Mandatory)][string]$PreviousVersion,
+      [string]$CurrentDir = "release/.build/win/win-unpacked")
 $ErrorActionPreference = 'Stop'
 Push-Location (Join-Path $PSScriptRoot '..')
 try {
     $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
-    $current = (Resolve-Path release/.build/win/win-unpacked).Path
+    $current = (Resolve-Path -LiteralPath $CurrentDir).Path
     function Get-LauncherVersion([string]$Directory) {
         $asar = (Resolve-Path (Join-Path $Directory 'resources/app.asar')).Path
         $result = node -e "console.log(JSON.parse(require('@electron/asar').extractFile(process.argv[1],'package.json')).version)" $asar

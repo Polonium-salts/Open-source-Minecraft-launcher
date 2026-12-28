@@ -268,7 +268,7 @@ export function PlayView({
 
   const primaryLabel = isRunning
     ? "结束游戏"
-    : isWindowPending
+    : isWindowPending || isPreparing
       ? "取消启动"
       : isPreparing
         ? "正在启动…"
@@ -378,8 +378,7 @@ export function PlayView({
                     <Button
                       size="lg"
                       className="accent-glow h-10 gap-2 rounded-lg px-5 text-[13px] font-semibold"
-                      onClick={isRunning || isWindowPending ? onStop : onLaunch}
-                      disabled={isPreparing}
+                      onClick={isRunning || isWindowPending || isPreparing ? onStop : onLaunch}
                     >
                       {isRunning || isWindowPending ? (
                         <Square className="size-3.5 fill-current" />

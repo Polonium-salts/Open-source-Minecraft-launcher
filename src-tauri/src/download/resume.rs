@@ -13,6 +13,8 @@ use super::error::DownloadError;
 /// 断点续传的旁车文件：记下分片布局与已完成的段，和 `.part` 同目录同前缀。
 #[derive(Serialize, Deserialize, Clone, Default)]
 pub(crate) struct ResumeMeta {
+    // A byte count alone cannot identify a version of a file.
+    pub identity: String,
     /// 文件总长度，用来判断旁车文件是否还对得上这条线路。
     pub total: u64,
     /// 分片布局。续传时沿用它，而不是按当前线程数重算，否则已完成的
@@ -125,6 +127,7 @@ mod tests {
     #[test]
     fn resume_requires_disjoint_complete_layout() {
         let mut meta = ResumeMeta {
+            identity: "fixture".into(),
             total: 12,
             segments: vec![(0, 3), (8, 11), (4, 7)],
             completed: vec![0, 2],

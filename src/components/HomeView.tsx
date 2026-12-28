@@ -897,7 +897,7 @@ export function HomeView({
     ? isBedrock
       ? t("终止基岩版")
       : t("结束游戏")
-    : isWindowPending
+    : isWindowPending || isPreparing
       ? t("取消启动")
       : isPreparing || bedrockLaunching
         ? t("正在启动…")
@@ -914,7 +914,7 @@ export function HomeView({
     ? isBedrock
       ? t("终止基岩版")
       : t("停止运行")
-    : isWindowPending
+    : isWindowPending || isPreparing
       ? t("取消启动")
       : isPreparing || bedrockLaunching
         ? t("正在启动…")
@@ -926,7 +926,7 @@ export function HomeView({
 
   /** The big button and the launch menu run the same action. */
   const handlePrimaryAction = () => {
-    if (isRunning || isWindowPending) {
+    if (isRunning || isWindowPending || isPreparing) {
       onStop();
     } else if (isBedrock) {
       if (isBedrockInstalled) {
@@ -1654,11 +1654,10 @@ export function HomeView({
                 variant={isRunning || isWindowPending ? "destructive" : "default"}
                 onClick={handlePrimaryAction}
                 disabled={
-                  (isPreparing ||
-                    bedrockLaunching ||
+                  (bedrockLaunching ||
                     (!isBedrock && !account?.signedIn && nameInvalid)) &&
                   !isRunning &&
-                  !isWindowPending
+                  !isWindowPending && !isPreparing
                 }
                 className={cn(
                   "h-12 w-full gap-2 px-6 text-sm font-medium tracking-[0.1px]",

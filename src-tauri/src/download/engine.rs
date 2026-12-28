@@ -145,16 +145,73 @@ impl Drop for TaskGuard {
     }
 }
 
+// Only endpoint-wide failures affect other files. Never store paths or signed queries.
+#[derive(Default)]
+struct MirrorHealth(std::collections::HashMap<String, (u8, Instant)>);
+
+impl MirrorHealth {
+    fn record(&mut self, origin: String, failed: bool, now: Instant) {
+        if !failed {
+            self.0.remove(&origin);
+            return;
+        }
+        if self.0.len() >= 128 {
+            self.0.retain(|_, (_, at)| now.duration_since(*at).as_secs() < 30);
+            if self.0.len() >= 128 && !self.0.contains_key(&origin) { return; }
+        }
+        let (count, last) = self.0.entry(origin).or_insert((0, now));
+        *count = if now.duration_since(*last).as_secs() >= 30 { 1 } else { count.saturating_add(1) };
+        *last = now;
+    }
+
+    fn cooling(&self, origin: &str, now: Instant) -> bool {
+        self.0.get(origin).is_some_and(|(count, last)| {
+            *count >= 2 && now.duration_since(*last).as_secs() < 30
+        })
+    }
+}
+
+fn mirror_origin(url: &str) -> String {
+    reqwest::Url::parse(url).map(|url| url.origin().ascii_serialization()).unwrap_or_default()
+}
+
+fn mirror_health() -> &'static std::sync::Mutex<MirrorHealth> {
+    static HEALTH: std::sync::OnceLock<std::sync::Mutex<MirrorHealth>> = std::sync::OnceLock::new();
+    HEALTH.get_or_init(Default::default)
+}
+
+#[test]
+fn cooldown_is_temporary_and_scoped_to_an_origin() {
+    let mut health = MirrorHealth::default();
+    let now = Instant::now();
+    let origin = mirror_origin("https://example.org/a?private=value");
+    assert_eq!(origin, "https://example.org");
+    health.record(origin.clone(), true, now);
+    assert!(!health.cooling(&origin, now));
+    health.record(origin.clone(), true, now);
+    assert!(health.cooling(&origin, now));
+    assert!(!health.cooling("https://example.org:8443", now));
+    assert!(!health.cooling(&origin, now + std::time::Duration::from_secs(31)));
+    health.record(origin.clone(), false, now);
+    assert!(!health.cooling(&origin, now));
+}
+
 /// 执行一次下载。见模块文档了解完整流程。
 pub async fn download(req: DownloadRequest<'_>) -> Result<u64, DownloadError> {
     let threads = req
         .threads
         .unwrap_or_else(|| per_file_threads(req.expected_size))
         .clamp(1, 64);
-    let chain = req
+    let mut chain = req
         .sources
         .clone()
         .unwrap_or_else(|| preferred_urls(&req.url));
+    if chain.len() > 1 {
+        if let Ok(health) = mirror_health().lock() {
+            let now = Instant::now();
+            chain.sort_by_key(|url| health.cooling(&mirror_origin(url), now));
+        }
+    }
 
     // PCL2 `NetFile` 任务状态机（阶段 4 激活）：每次下载在注册表中持有一个
     // 任务记录，`get_download_stats` 据此暴露活跃任务视图。
@@ -241,9 +298,15 @@ async fn download_through_sources(
             task.set_state(NetState::Connecting);
         }
         let candidate = sources[index].url.clone();
+        if index > 0 {
+            if let Some(counter) = retry_counter {
+                counter.fetch_add(1, Ordering::Relaxed);
+            }
+        }
         match download_from_source(
             client,
             &candidate,
+            index + 1 < sources.len(),
             dest,
             expected_sha1,
             expected_size,
@@ -255,8 +318,19 @@ async fn download_through_sources(
         )
         .await
         {
-            Ok(bytes) => return Ok(bytes),
+            Ok(bytes) => {
+                if let Ok(mut health) = mirror_health().lock() {
+                    health.record(mirror_origin(&candidate), false, Instant::now());
+                }
+                return Ok(bytes);
+            }
             Err(err) => {
+                if err.is_line_quality() && !matches!(err, DownloadError::Incomplete) {
+                    if let Ok(mut health) = mirror_health().lock() {
+                        health.record(mirror_origin(&candidate), true, Instant::now());
+                    }
+                }
+                if err.is_storage_failure() { return Err(err); }
                 let text = err.to_string();
                 fail_count += 1;
                 let failure = classify_source_failure(&err);
@@ -294,6 +368,7 @@ async fn download_through_sources(
 async fn download_from_source(
     client: &'static reqwest::Client,
     url: &str,
+    has_alternate: bool,
     dest: &Path,
     expected_sha1: Option<&str>,
     expected_size: Option<u64>,
@@ -319,7 +394,7 @@ async fn download_from_source(
 
     // 大文件（或大小未知）先探测 HTTP Range，尝试分段并行下载。
     let mut segmented_plan: Option<(RangeProbe, Vec<(u64, u64)>)> = None;
-    let should_try_segmented = threads > 1
+    let should_try_segmented = (threads > 1 || (resume && expected_size.is_some()))
         && expected_size
             .map(|s| s >= MIN_MULTITHREAD_SIZE)
             .unwrap_or(true);
@@ -329,7 +404,7 @@ async fn download_from_source(
                 let segments = if probe.total >= MIN_MULTITHREAD_SIZE
                     && expected_size.is_none_or(|size| size == probe.total)
                 {
-                    compute_segments(probe.total, threads)
+                    compute_segments(probe.total, threads.max(2))
                 } else {
                     Vec::new()
                 };
@@ -344,7 +419,7 @@ async fn download_from_source(
                     counter.fetch_add(1, Ordering::Relaxed);
                 }
                 // 404 不值得再回退单流：必然还是 404。
-                if matches!(&err, DownloadError::Http { status: 404, .. }) {
+                if has_alternate || matches!(&err, DownloadError::Http { status: 404, .. }) {
                     return Err(err);
                 }
             }
@@ -373,34 +448,41 @@ async fn download_from_source(
         .await
         {
             Ok(bytes) => return Ok(bytes),
-            Err(err) if err.is_line_quality() => {
+            Err(err) if err.is_line_quality() && !has_alternate => {
                 // 分段线路被打死：清掉现场，交给单流回退（它有自己的低速换连接）。
                 if let Some(counter) = retry_counter {
                     counter.fetch_add(1, Ordering::Relaxed);
                 }
-                discard_partial(&part).await;
             }
             Err(err) => return Err(err),
         }
-    } else if resume {
-        // 旧 resumable 路径：分不出有意义的分片（不支持 Range / 文件太小）
-        // 时，先丢弃旧进度再走单流。
-        discard_partial(&part).await;
     }
+    // Falling back must not truncate an intact resumable file on a failed GET.
+    let preserve = resume && read_resume_meta(&part).await.is_some();
+    let stream_part = if preserve { part_path(&part) } else { part.clone() };
 
     // 单流下载，带自动重试。
-    single_stream_with_retries(
+    let result = single_stream_with_retries(
         client,
         url,
+        has_alternate,
         dest,
-        &part,
+        &stream_part,
         expected_sha1,
         expected_size,
         retry_counter,
         task,
         progress,
     )
-    .await
+    .await;
+    if result.is_ok() {
+        if preserve {
+            discard_partial(&part).await;
+        } else {
+            let _ = fs::remove_file(resume_meta_path(&part)).await;
+        }
+    }
+    result
 }
 
 /// 分段下载入口：调度分片抓取，完成后交给 PCL2 `verify_and_commit` 校验并提交。
@@ -420,6 +502,10 @@ async fn segmented_download(
     task: Option<&DownloadTask>,
     progress: &mut Monotonic<'_>,
 ) -> Result<u64, DownloadError> {
+    let identity = match expected_sha1.filter(|v| !v.is_empty()) {
+        Some(hash) => format!("sha1:{}", hash.to_ascii_lowercase()),
+        None => format!("url:{:x}", Sha1::digest(final_url.as_bytes())),
+    };
     let written = AtomicU64::new(0);
     let (prefix, rx) = tokio::sync::watch::channel(0u64);
     let transfer = async {
@@ -429,6 +515,7 @@ async fn segmented_download(
             part,
             total,
             segments,
+            &identity,
             resume,
             retry_counter,
             workers,
@@ -495,6 +582,7 @@ async fn segmented_fetch(
     part: &Path,
     total: u64,
     initial: &[(u64, u64)],
+    identity: &str,
     resume: bool,
     retry_counter: Option<&AtomicU64>,
     workers: usize,
@@ -504,8 +592,9 @@ async fn segmented_fetch(
     // 断点续传：布局与已完成分片必须整套沿用，否则下标对不上。
     let mut state = if resume {
         match read_resume_meta(part).await {
-            Some(existing) if existing.total == total && !existing.segments.is_empty() => existing,
+            Some(existing) if existing.total == total && existing.identity == identity => existing,
             _ => ResumeMeta {
+                identity: identity.into(),
                 total,
                 segments: initial.to_vec(),
                 completed: Vec::new(),
@@ -514,6 +603,7 @@ async fn segmented_fetch(
         }
     } else {
         ResumeMeta {
+            identity: identity.into(),
             total,
             segments: initial.to_vec(),
             completed: Vec::new(),
@@ -561,7 +651,9 @@ async fn segmented_fetch(
         })
         .collect();
 
-    let cap = workers.clamp(1, 64);
+    let max_workers = workers.clamp(1, 64);
+    let mut cap = max_workers;
+    let mut healthy_windows = 0u8;
     let mut checkpoint = Instant::now();
     let mut saved_bytes = state.done_bytes;
     let mut ready = std::collections::BTreeMap::new();
@@ -593,7 +685,7 @@ async fn segmented_fetch(
         if resume
             && state.done_bytes != saved_bytes
             && !is_done(&state)
-            && checkpoint.elapsed() >= std::time::Duration::from_millis(500)
+            && (saved_bytes == 0 || checkpoint.elapsed() >= std::time::Duration::from_millis(500))
         {
             write_resume_meta(part, &state).await?;
             saved_bytes = state.done_bytes;
@@ -660,7 +752,21 @@ async fn segmented_fetch(
                 last_tick = now;
                 // 爬坡期内（队列还有分片）只看"整体完全没动静"；
                 // 全部入队后的尾部阶段才判定是否放弃多线程。
-                if ramping || super::limit::speed_limit().is_some() || started.elapsed() < SEGMENT_SLOW_GRACE {
+                if super::limit::speed_limit().is_some() || started.elapsed() < SEGMENT_SLOW_GRACE {
+                    continue;
+                }
+                // Do not cancel active writers. Reduce only the number of new requests.
+                if ramping {
+                    if delta / elapsed < SEGMENT_MIN_RATE_BYTES * in_flight.len() as f64 {
+                        cap = cap.div_ceil(2);
+                        healthy_windows = 0;
+                    } else {
+                        healthy_windows += 1;
+                        if healthy_windows >= 2 {
+                            cap = (cap + 1).min(max_workers);
+                            healthy_windows = 0;
+                        }
+                    }
                     continue;
                 }
                 if delta / elapsed < SEGMENT_MIN_RATE_BYTES {
@@ -681,10 +787,15 @@ async fn segmented_fetch(
     }
 
     if stalled {
+        if resume { write_resume_meta(part, &state).await?; }
         return Err(DownloadError::Incomplete);
     }
 
     // 还有没下完的：逐段补抓（单连接，仍带低速换连接与断点续抓）。
+    if let Some(error) = failure.take() {
+        if error.is_storage_failure() { return Err(error); }
+        failure = Some(error);
+    }
     if !is_done(&state) {
         let leftover: Vec<(u64, u64)> = state
             .segments
@@ -832,6 +943,7 @@ fn spawn_segment<'a>(
 async fn single_stream_with_retries(
     client: &'static reqwest::Client,
     url: &str,
+    has_alternate: bool,
     dest: &Path,
     part: &Path,
     expected_sha1: Option<&str>,
@@ -841,7 +953,8 @@ async fn single_stream_with_retries(
     progress: &mut Monotonic<'_>,
 ) -> Result<u64, DownloadError> {
     let mut last_error: Option<DownloadError> = None;
-    for attempt in 0..MAX_RETRIES {
+    let attempts = if has_alternate { 2 } else { MAX_RETRIES };
+    for attempt in 0..attempts {
         if attempt > 0 {
             if let Some(counter) = retry_counter {
                 counter.fetch_add(1, Ordering::Relaxed);
@@ -876,13 +989,19 @@ async fn single_stream_with_retries(
                 {
                     Ok(()) => return Ok(downloaded),
                     Err(verify_err) => {
+                        if !matches!(verify_err, DownloadError::Verify(_)) {
+                            return Err(verify_err);
+                        }
                         last_error = Some(verify_err);
                         let _ = fs::remove_file(part).await;
+                        if has_alternate { break; }
                     }
                 }
             }
             Err(err) => {
-                let fatal = matches!(&err, DownloadError::Http { status: 404, .. });
+                let fatal = !err.is_line_quality() || (has_alternate && matches!(err,
+                    DownloadError::SlowLine { .. } | DownloadError::Stalled { .. }
+                    | DownloadError::Http { status: 429, .. }));
                 last_error = Some(err);
                 let _ = fs::remove_file(part).await;
                 if fatal {
@@ -912,13 +1031,14 @@ async fn download_single_stream(
     // PCL2 `NetTaskThreadCount` + `ConnectAverage` bookkeeping.
     let _thread = acquire_thread().await;
     let started = Instant::now();
-    let response = client
+    let response = tokio::time::timeout(SEGMENT_IDLE_TIMEOUT, client
         .get(url)
         // Binary payloads must stay byte-exact for checksum verification, so
         // never let transparent decompression touch them.
         .header(reqwest::header::ACCEPT_ENCODING, "identity")
-        .send()
+        .send())
         .await
+        .map_err(|_| DownloadError::Stalled { url: url.into(), secs: SEGMENT_IDLE_TIMEOUT.as_secs() })?
         .map_err(|source| DownloadError::Transport {
             url: url.to_string(),
             source,
@@ -932,6 +1052,12 @@ async fn download_single_stream(
         });
     }
 
+    // A full GET must not silently accept a partial response or wrong-sized mirror.
+    if response.status() != reqwest::StatusCode::OK
+        || matches!((expected_size, response.content_length()), (Some(n), Some(m)) if n > 0 && n != m)
+    {
+        return Err(DownloadError::Incomplete);
+    }
     let total = response.content_length().or(expected_size).unwrap_or(0);
     const MAX_IN_MEMORY_BYTES: u64 = 64 * 1024;
     let buffer_in_ram = total > 0 && total <= MAX_IN_MEMORY_BYTES;
@@ -975,6 +1101,9 @@ async fn download_single_stream(
             source,
         })?;
         let delta = chunk.len() as u64;
+        if total > 0 && downloaded.saturating_add(delta) > total {
+            return Err(DownloadError::Incomplete);
+        }
         // PCL2 `NetTaskSpeedLimitHigh` token bucket: wait for these bytes
         // before accepting them, so all streams share one global cap.
         consume(delta).await;
@@ -1023,7 +1152,7 @@ async fn download_single_stream(
         }
 
         // 低速换连接：只在前 1/4 或前 2 MB 内判定（此时重下的代价最小）。
-        if window_start.elapsed() >= SLOW_STREAM_WINDOW {
+        if (total == 0 || downloaded < total) && window_start.elapsed() >= SLOW_STREAM_WINDOW {
             let rate = window_bytes as f64 / window_start.elapsed().as_secs_f64().max(0.001);
             let cheap_to_restart =
                 total == 0 || downloaded * 4 < total || downloaded < 2 * 1024 * 1024;

@@ -160,7 +160,7 @@ export function demoSystemInfo(): SystemInfo {
     arch: "x86_64",
     javaInstalls: javaInstalls.map((java) => ({ ...java })),
     gameRunning,
-    launcherVersion: "index 0.3.0",
+    launcherVersion: "index 0.3.2",
   };
 }
 

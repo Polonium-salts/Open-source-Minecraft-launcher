@@ -120,16 +120,22 @@ pub struct InstallState {
 }
 
 pub struct GameState {
+    preparing: Arc<tokio::sync::Mutex<()>>,
+    cancel_launch: tokio::sync::watch::Sender<()>,
     child: Arc<Mutex<Option<Child>>>,
     stopping: Arc<AtomicBool>,
+    bedrock_pid: Arc<Mutex<Option<u32>>>,
     bedrock_running: Arc<AtomicBool>,
 }
 
 impl Default for GameState {
     fn default() -> Self {
         Self {
+            preparing: Arc::default(),
+            cancel_launch: tokio::sync::watch::channel(()).0,
             child: Arc::new(Mutex::new(None)),
             stopping: Arc::new(AtomicBool::new(false)),
+            bedrock_pid: Arc::default(),
             bedrock_running: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -628,11 +634,10 @@ fn migrate_game_data_cmd(
     new_root: String,
 ) -> Result<storage::backup::MigrationResult, String> {
     let paths = storage::paths::PathService::from_env();
-    let game_running = {
-        let state = app.state::<GameState>();
-        let guard = state.child.lock().unwrap_or_else(|e| e.into_inner());
-        guard.is_some()
-    };
+    // Exclude migration while either edition is preparing, running or exiting.
+    let game_state = app.state::<GameState>();
+    let migration_guard = game_state.preparing.try_lock();
+    let game_running = migration_guard.is_err();
     let old = old_root
         .filter(|s| !s.trim().is_empty())
         .map(|s| storage::paths::to_native_path(&s))
@@ -644,6 +649,26 @@ fn migrate_game_data_cmd(
 #[cfg(test)]
 mod tests {
     use super::image_mime_from_bytes;
+
+    #[test]
+    fn bedrock_never_claims_an_existing_or_ambiguous_client() {
+        assert_eq!(super::new_client(&[7], &[7]), None);
+        assert_eq!(super::new_client(&[7], &[7, 8, 9]), None);
+        assert_eq!(super::new_client(&[7], &[7, 8]), Some(8));
+    }
+
+    #[test]
+    fn launch_cancellation_is_scoped_to_existing_subscribers() {
+        let state = super::GameState::default();
+        let pending = state.cancel_launch.subscribe();
+        state.cancel_launch.send_replace(());
+        assert!(pending.has_changed().unwrap());
+        assert!(!state.cancel_launch.subscribe().has_changed().unwrap());
+        let session = state.preparing.clone().try_lock_owned().unwrap();
+        assert!(state.preparing.try_lock().is_err());
+        drop(session);
+        assert!(state.preparing.try_lock().is_ok());
+    }
 
     #[test]
     fn wallpaper_data_urls_declare_the_real_image_type() {
@@ -1155,6 +1180,9 @@ async fn launch_game(
     state: State<'_, GameState>,
     request: LaunchRequest,
 ) -> Result<u32, String> {
+    let mut cancelled = state.cancel_launch.subscribe();
+    let session = state.preparing.clone().try_lock_owned()
+        .map_err(|_| "游戏正在启动，请勿重复启动".to_string())?;
     // A signed-in account launches online: the session token is read from the
     // account store instead of travelling through the web UI. Downloading it
     // from the frontend would put a live credential in JavaScript.
@@ -1207,6 +1235,12 @@ async fn launch_game(
             }
         }
     }
+    if cancelled.has_changed().unwrap_or(true) {
+        return Err("[USER_001] 已取消启动".into());
+    }
+    if !request.offline && request.auth.is_none() {
+        return Err("[AUTH_001] 登录会话已失效，请重新登录或明确选择离线账号".into());
+    }
     if state
         .child
         .lock()
@@ -1227,8 +1261,11 @@ async fn launch_game(
         },
     );
 
-    let spec: LaunchSpec = minecraft::prepare_launch(&request, emit_progress(&app))
-        .await
+    let spec: LaunchSpec = tokio::select! {
+        biased;
+        _ = cancelled.changed() => Err("[USER_001] 已取消启动".to_string()),
+        result = minecraft::prepare_launch(&request, emit_progress(&app)) => result,
+    }
         .map_err(|error| {
             let _ = app.emit(
                 "game:status",
@@ -1326,8 +1363,13 @@ async fn launch_game(
         command.creation_flags(CREATE_NO_WINDOW | priority_flag);
     }
 
+    // Stop either cancels preparation or observes the registered process.
+    let mut slot = state.child.lock().map_err(|_| "游戏进程状态不可用".to_string())?;
+    if cancelled.has_changed().unwrap_or(true) {
+        return Err("[USER_001] 已取消启动".into());
+    }
     let mut child = command.spawn().map_err(|error| {
-        let message = format!("无法启动 Java ({}): {error}", spec.java.to_string_lossy());
+        let message = format!("[JAVA_001] 无法启动 Java ({}): {error}", spec.java.to_string_lossy());
         launch_log.write("cobble", &message);
         match launch_log.path_string() {
             Some(path) => format!("{message}。启动日志：{path}"),
@@ -1341,10 +1383,8 @@ async fn launch_game(
     let window_ready = Arc::new(AtomicBool::new(false));
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
-    *state
-        .child
-        .lock()
-        .map_err(|_| "游戏进程状态不可用".to_string())? = Some(child);
+    *slot = Some(child);
+    drop(slot);
 
     let mut readers = Vec::new();
     if let Some(stdout) = stdout {
@@ -1394,27 +1434,34 @@ async fn launch_game(
     let mut readers = Some(readers);
     let watcher_log = launch_log.clone();
     std::thread::spawn(move || {
+        // Keep the session exclusive through the last exit notification.
+        let _session = session;
+        let mut failures = 0u32;
         loop {
             std::thread::sleep(Duration::from_millis(400));
             let mut slot = match child_slot.lock() {
                 Ok(slot) => slot,
                 Err(_) => break,
             };
-            let Some(child) = slot.as_mut() else {
+            let Some(child) = slot.as_mut().filter(|child| child.id() == pid) else {
                 break;
             };
             match child.try_wait() {
                 Ok(Some(status)) => {
+                    let requested_stop = stopping.swap(false, Ordering::Relaxed);
                     *slot = None;
                     drop(slot);
                     // Drain both pipes before reporting the exit; otherwise the
                     // toast can race ahead of the JVM's actual error message.
                     if let Some(handles) = readers.take() {
                         for handle in handles {
-                            let _ = handle.join();
+                            let deadline = std::time::Instant::now() + Duration::from_secs(1);
+                            while !handle.is_finished() && std::time::Instant::now() < deadline {
+                                std::thread::sleep(Duration::from_millis(20));
+                            }
+                            if handle.is_finished() { let _ = handle.join(); }
                         }
                     }
-                    let requested_stop = stopping.swap(false, Ordering::Relaxed);
                     let code = if requested_stop {
                         Some(0)
                     } else {
@@ -1473,8 +1520,15 @@ async fn launch_game(
                     );
                     break;
                 }
-                Ok(None) => {}
-                Err(_) => break,
+                Ok(None) => failures = 0,
+                Err(error) => {
+                    failures = failures.saturating_add(1);
+                    drop(slot);
+                    if failures == 1 || failures == 5 {
+                        watcher_log.write("cobble", &format!("[GAME_005] 无法读取游戏进程状态，保留进程并重试：{error}"));
+                    }
+                    if failures >= 5 { std::thread::sleep(Duration::from_secs(4)); }
+                }
             }
         }
     });
@@ -1488,59 +1542,30 @@ async fn launch_game(
     let window_version = request.version_id.clone();
     std::thread::spawn(move || {
         let started = std::time::Instant::now();
+        let mut warned = false;
         loop {
-            if window_stopping.load(Ordering::Relaxed) {
+            let ready = window_flag.load(Ordering::Relaxed) || game_window_visible(pid);
+            let Ok(slot) = window_child_slot.lock() else { return };
+            if window_stopping.load(Ordering::Relaxed) || slot.as_ref().map(Child::id) != Some(pid) {
                 return;
             }
-            let alive = window_child_slot
-                .lock()
-                .map(|child| child.is_some())
-                .unwrap_or(false);
-            if !alive {
-                return;
+            if ready || (!warned && started.elapsed() >= Duration::from_secs(60)) {
+                let detail = if ready {
+                    "游戏窗口已出现"
+                } else {
+                    warned = true;
+                    "[GAME_006] 等待游戏窗口已超过 60 秒，可继续等待、查看日志或取消启动"
+                };
+                let _ = window_app.emit("game:status", GameStatus {
+                    state: "running".into(),
+                    detail: Some(detail.into()),
+                    pid: Some(pid),
+                    version_id: Some(window_version.clone()),
+                    window_visible: ready,
+                });
+                if ready { return; }
             }
-            if window_flag.load(Ordering::Relaxed) || game_window_visible(pid) {
-                // stop_game 会先置 stopping 再发 idle；重新确认一次，避免窗口恰好
-                // 出现时把刚取消的启动又推回 running。
-                let still_alive = window_child_slot
-                    .lock()
-                    .map(|child| child.is_some())
-                    .unwrap_or(false);
-                if window_stopping.load(Ordering::Relaxed) || !still_alive {
-                    return;
-                }
-                let _ = window_app.emit(
-                    "game:status",
-                    GameStatus {
-                        state: "running".to_string(),
-                        detail: Some("游戏窗口已出现".to_string()),
-                        pid: Some(pid),
-                        version_id: Some(window_version.clone()),
-                        window_visible: true,
-                    },
-                );
-                return;
-            }
-            if started.elapsed() >= Duration::from_secs(60) {
-                let still_alive = window_child_slot
-                    .lock()
-                    .map(|child| child.is_some())
-                    .unwrap_or(false);
-                if window_stopping.load(Ordering::Relaxed) || !still_alive {
-                    return;
-                }
-                let _ = window_app.emit(
-                    "game:status",
-                    GameStatus {
-                        state: "running".to_string(),
-                        detail: Some("未能确认游戏窗口，但游戏进程仍在运行".to_string()),
-                        pid: Some(pid),
-                        version_id: Some(window_version.clone()),
-                        window_visible: true,
-                    },
-                );
-                return;
-            }
+            drop(slot);
             std::thread::sleep(Duration::from_millis(250));
         }
     });
@@ -1548,125 +1573,70 @@ async fn launch_game(
     Ok(pid)
 }
 
+// UWP activation returns no child handle. Track only a unique new client,
+// never a pre-existing game or a dedicated server.
 #[cfg(target_os = "windows")]
-fn is_bedrock_process_running() -> bool {
+fn bedrock_clients() -> Result<Vec<u32>, String> {
     use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
-    let check_exe = |name: &str| -> bool {
-        let out = std::process::Command::new("tasklist")
-            .args(["/FI", &format!("IMAGENAME eq {name}"), "/NH"])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output();
-        if let Ok(out) = out {
-            let s = String::from_utf8_lossy(&out.stdout).to_lowercase();
-            s.contains(&name.to_lowercase())
-        } else {
-            false
-        }
-    };
-
-    check_exe("Minecraft.Windows.exe")
-        || check_exe("bedrock_server.exe")
-        || check_exe("bedrock_server_mod.exe")
+    let output = std::process::Command::new("tasklist")
+        .args(["/FI", "IMAGENAME eq Minecraft.Windows.exe", "/FO", "CSV", "/NH"])
+        .creation_flags(0x0800_0000)
+        .output().map_err(|e| e.to_string())?;
+    if !output.status.success() { return Err("无法查询基岩版进程".into()); }
+    Ok(String::from_utf8_lossy(&output.stdout).lines().filter_map(|line| {
+        let mut fields = line.split(',').map(|s| s.trim().trim_matches('"'));
+        if !fields.next()?.eq_ignore_ascii_case("Minecraft.Windows.exe") { return None; }
+        fields.next()?.parse().ok()
+    }).collect())
 }
 
 #[cfg(not(target_os = "windows"))]
-fn is_bedrock_process_running() -> bool {
-    for pattern in [
-        "bedrock_server",
-        "mcpelauncher-client",
-        "mcpelauncher-ui",
-        "MCPELauncher",
-    ] {
-        if let Ok(output) = std::process::Command::new("pgrep")
-            .args(["-f", pattern])
-            .output()
-        {
-            if output.status.success() && !output.stdout.is_empty() {
-                return true;
-            }
-        }
-    }
-    false
+fn bedrock_clients() -> Result<Vec<u32>, String> {
+    let output = std::process::Command::new("pgrep")
+        .args(["-f", "(^|/)(mcpelauncher-client|mcpelauncher-ui|MCPELauncher)( |$)"])
+        .output().map_err(|e| e.to_string())?;
+    if !matches!(output.status.code(), Some(0 | 1)) { return Err("无法查询基岩版进程".into()); }
+    Ok(String::from_utf8_lossy(&output.stdout).lines().filter_map(|s| s.parse().ok()).collect())
 }
 
-fn stop_game(app: AppHandle, state: State<'_, GameState>) -> Result<(), String> {
-    state.stopping.store(true, Ordering::Relaxed);
-    state.bedrock_running.store(false, Ordering::Relaxed);
+fn new_client(before: &[u32], current: &[u32]) -> Option<u32> {
+    let mut new = current.iter().copied().filter(|pid| !before.contains(pid));
+    let pid = new.next()?;
+    new.next().is_none().then_some(pid)
+}
 
+fn stop_game(_app: AppHandle, state: State<'_, GameState>) -> Result<(), String> {
     let mut slot = state
         .child
         .lock()
         .map_err(|_| "游戏进程状态不可用".to_string())?;
     if let Some(child) = slot.as_mut() {
         if child.try_wait().map_err(|e| e.to_string())?.is_none() {
-            let _ = child.kill();
+            child.kill().map_err(|e| format!("无法结束 Java 进程：{e}"))?;
+            state.stopping.store(true, Ordering::Relaxed);
         }
+        // The Java watcher emits idle only once the child has exited.
+        return Ok(());
     }
-
+    state.cancel_launch.send_replace(());
+    drop(slot);
+    if !state.bedrock_running.load(Ordering::Relaxed) { return Ok(()); }
+    let tracked = state.bedrock_pid.lock().map_err(|_| "无法读取基岩版进程")?;
+    let pid = tracked.ok_or("尚未确认唯一的基岩版进程，请稍后重试或手动关闭游戏")?;
+    if !bedrock_clients()?.contains(&pid) { return Ok(()); }
     #[cfg(target_os = "windows")]
-    {
+    let result = {
         use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
-        let _ = std::process::Command::new("taskkill")
-            .args(["/F", "/IM", "Minecraft.Windows.exe", "/T"])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output();
-
-        let _ = std::process::Command::new("taskkill")
-            .args(["/F", "/IM", "bedrock_server.exe", "/T"])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output();
-
-        let _ = std::process::Command::new("taskkill")
-            .args(["/F", "/IM", "bedrock_server_mod.exe", "/T"])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output();
-    }
-
+        std::process::Command::new("taskkill")
+            .args(["/F", "/PID", &pid.to_string(), "/FI", "IMAGENAME eq Minecraft.Windows.exe"])
+            .creation_flags(0x0800_0000).output()
+    };
     #[cfg(not(target_os = "windows"))]
-    {
-        for pattern in [
-            "bedrock_server",
-            "mcpelauncher-client",
-            "mcpelauncher-ui",
-            "MCPELauncher",
-        ] {
-            let _ = std::process::Command::new("pkill")
-                .args(["-9", "-f", pattern])
-                .output();
-        }
+    let result = std::process::Command::new("kill").args(["-TERM", &pid.to_string()]).output();
+    if !result.map_err(|e| e.to_string())?.status.success() {
+        return Err("基岩版进程未能停止，请手动关闭游戏".into());
     }
-
-    let _ = app.emit(
-        "game:status",
-        GameStatus {
-            state: "idle".to_string(),
-            detail: None,
-            pid: None,
-            version_id: None,
-            window_visible: false,
-        },
-    );
-    let _ = app.emit(
-        "game:exit",
-        GameExitPayload {
-            code: Some(0),
-            version_id: None,
-            log_path: None,
-            detail: None,
-        },
-    );
-    let _ = app.emit(
-        "game:log",
-        GameLogPayload {
-            stream: "cobble".to_string(),
-            line: "已向游戏进程发送强制终止指令并结束运行".to_string(),
-        },
-    );
-
+    state.stopping.store(true, Ordering::Relaxed);
     Ok(())
 }
 
@@ -1999,6 +1969,8 @@ fn launch_bedrock(
     offline_account: Option<bool>,
     player_name: Option<String>,
 ) -> Result<String, String> {
+    let session = state.preparing.clone().try_lock_owned()
+        .map_err(|_| "已有游戏正在启动或运行".to_string())?;
     let p = match root.filter(|s| !s.trim().is_empty()) {
         Some(s) => PathBuf::from(s),
         None => default_root(&app)?,
@@ -2038,6 +2010,7 @@ fn launch_bedrock(
         }
     }
 
+    let previous_clients = bedrock_clients()?;
     let message =
         bedrock::launch_bedrock_edition(&p, version_id.as_deref(), Some(&app), is_offline)?;
 
@@ -2064,16 +2037,25 @@ fn launch_bedrock(
     let bedrock_running_flag = state.bedrock_running.clone();
     let stopping_flag = state.stopping.clone();
     let target_vid = vid.clone();
+    let client_pid = state.bedrock_pid.clone();
 
     std::thread::spawn(move || {
-        // Wait 3.5s for process to initialize before polling
-        std::thread::sleep(Duration::from_millis(3500));
+        let _session = session;
+        let started = std::time::Instant::now();
         while bedrock_running_flag.load(Ordering::Relaxed) {
             std::thread::sleep(Duration::from_millis(1000));
             if !bedrock_running_flag.load(Ordering::Relaxed) {
                 break;
             }
-            if !is_bedrock_process_running() {
+            let Ok(current) = bedrock_clients() else { continue };
+            let mut tracked = client_pid.lock().unwrap_or_else(|e| e.into_inner());
+            if tracked.is_none() {
+                *tracked = new_client(&previous_clients, &current);
+                if tracked.is_none() && started.elapsed() < Duration::from_secs(30) { continue; }
+            }
+            if !tracked.is_some_and(|pid| current.contains(&pid)) {
+                *tracked = None;
+                drop(tracked);
                 bedrock_running_flag.store(false, Ordering::Relaxed);
                 let requested_stop = stopping_flag.swap(false, Ordering::Relaxed);
                 let code = if requested_stop { Some(0) } else { None };

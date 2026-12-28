@@ -30,7 +30,7 @@ pub const SLOW_STREAM_RATE_BYTES: f64 = 30.0 * 1024.0;
 pub const SLOW_STREAM_WINDOW: Duration = Duration::from_secs(6);
 pub const SEGMENT_WATCHDOG_INTERVAL: Duration = Duration::from_secs(3);
 /// 单个分片这么久没收到字节就认为连接已死，重试或退出，避免整体挂住。
-pub const SEGMENT_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+pub const SEGMENT_IDLE_TIMEOUT: Duration = Duration::from_secs(15);
 /// 单个分片从开始到放弃（含所有重试）的硬时限。
 ///
 /// 停滞超时只约束"两次收到数据之间"的间隔：一条每 25 秒挤出一小块数据的

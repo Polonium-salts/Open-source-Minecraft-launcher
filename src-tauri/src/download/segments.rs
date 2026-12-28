@@ -41,6 +41,19 @@ pub async fn probe_range_support(
     expected_size: Option<u64>,
 ) -> Result<Option<RangeProbe>, DownloadError> {
     let _slot = acquire_thread().await;
+    tokio::time::timeout(SEGMENT_IDLE_TIMEOUT, probe_headers(client, url, expected_size))
+        .await
+        .map_err(|_| DownloadError::Stalled {
+            url: url.into(),
+            secs: SEGMENT_IDLE_TIMEOUT.as_secs(),
+        })?
+}
+
+async fn probe_headers(
+    client: &'static reqwest::Client,
+    url: &str,
+    expected_size: Option<u64>,
+) -> Result<Option<RangeProbe>, DownloadError> {
     let probe = client
         .get(url)
         .header(reqwest::header::ACCEPT_ENCODING, "identity")
@@ -59,6 +72,12 @@ pub async fn probe_range_support(
         });
     }
 
+    if matches!(probe.status().as_u16(), 429 | 500 | 502 | 503 | 504) {
+        return Err(DownloadError::Http {
+            url: url.to_string(),
+            status: probe.status().as_u16(),
+        });
+    }
     let final_url = probe.url().to_string();
 
     if probe.status() == reqwest::StatusCode::PARTIAL_CONTENT {
@@ -259,8 +278,15 @@ pub(super) async fn fetch_range_into(
         let hard_deadline = started + HARD_SEGMENT_DEADLINE;
         let mut writer = None;
         let res: Result<bool, DownloadError> = async {
-            let mut stream = open_range(client, url, offset, end, total)
-                .await?
+            let mut stream = tokio::time::timeout(
+                SEGMENT_IDLE_TIMEOUT,
+                open_range(client, url, offset, end, total),
+            )
+            .await
+            .map_err(|_| DownloadError::SegmentStalled {
+                url: url.into(),
+                secs: SEGMENT_IDLE_TIMEOUT.as_secs(),
+            })??
                 .bytes_stream();
             let mut file = fs::OpenOptions::new()
                 .write(true)
@@ -363,7 +389,7 @@ pub(super) async fn fetch_range_into(
         }
         drop(_slot);
         match res {
-            Err(error @ (DownloadError::SegmentWrite { .. } | DownloadError::Incomplete)) => {
+            Err(error) if error.is_storage_failure() || matches!(error, DownloadError::Incomplete) => {
                 return Err(error);
             }
             // `true` 同时出现在 Ok 与错误恢复两种结局里；"是否写完"始终由
@@ -389,7 +415,7 @@ pub(super) async fn fetch_range_into(
             }
             Err(error) => {
                 written += written_this_attempt;
-                if matches!(&error, DownloadError::SegmentHttp { status: 416, .. }) {
+                if matches!(&error, DownloadError::SegmentHttp { status: 403 | 404 | 416, .. }) {
                     // 416 说明我们请求的区间已经超出文件：不应再重试。
                     return Err(error);
                 }

@@ -724,7 +724,7 @@ export default function App() {
               .join("\n");
             pushToast(
               "error",
-              "游戏异常退出",
+              "[GAME_004] 游戏异常退出",
               `进程返回代码 ${payload.code}。${extra ? `\n${extra}` : "查看运行日志定位问题。"}`,
             );
             pushLog(
@@ -1027,6 +1027,12 @@ export default function App() {
         pushToast("error", "游戏目录为空", "请先在设置中选择游戏目录。");
         return;
       }
+      if (accountKind !== "offline" && !activeAccount) {
+        pushToast("error", "登录已失效", "[AUTH_001] 请重新登录或切换到离线账号");
+        setAccountDialogProvider(accountKind);
+        setAccountOpen(true);
+        return;
+      }
       const launchPlayerName = activeAccount ? activeAccount.name : settings.playerName.trim();
       if (!activeAccount && !/^[A-Za-z0-9_]{1,16}$/.test(launchPlayerName)) {
         pushToast("error", "昵称无效", "昵称只能包含字母、数字和下划线，长度 1–16 位。");
@@ -1180,7 +1186,7 @@ export default function App() {
           javaPath={settings.javaPath}
           javaDetecting={javaDetecting}
           runtimeStatus={runtime.status}
-          launcherVersion={systemInfo?.launcherVersion ?? "index 0.3.0"}
+          launcherVersion={systemInfo?.launcherVersion ?? "index 0.3.2"}
           collapsed={sidebarCollapsed}
           onToggleCollapsed={() => setSidebarCollapsed((current) => !current)}
           skinType={settings.offlineSkinType}

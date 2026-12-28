@@ -166,12 +166,8 @@ function WorldEditionTabs({
           key={entry.id}
           type="button"
           onClick={() => onChange(entry.id)}
-          className={cn(
-            "flex h-8 items-center rounded-lg px-3 text-[12px] font-medium transition-colors",
-            edition === entry.id
-              ? "border border-primary/35 bg-primary/10 text-primary"
-              : "text-muted-foreground hover:bg-muted/30 hover:text-foreground",
-          )}
+          aria-pressed={edition === entry.id}
+          className="cerl-nav-choice flex items-center px-3"
         >
           {entry.label}
         </button>
@@ -199,12 +195,8 @@ function WorldSourceTabs({
           key={entry.id}
           type="button"
           onClick={() => onChange(entry.id)}
-          className={cn(
-            "flex h-8 items-center gap-1.5 rounded-lg px-3 text-[12px] font-medium transition-colors",
-            mode === entry.id
-              ? "border border-primary/35 bg-primary/10 text-primary"
-              : "text-muted-foreground hover:bg-muted/30 hover:text-foreground",
-          )}
+          aria-pressed={mode === entry.id}
+          className="cerl-nav-choice flex items-center gap-1.5 px-3"
         >
           {entry.id === "online" ? (
             <ArrowDownToLine className="size-3.5" />

@@ -1465,6 +1465,7 @@ pub async fn download_content_file(
             download::DownloadRequest::new(&request.url, &archive)
                 .sha1(request.sha1.as_deref())
                 .size(request.size)
+                .resume(request.size.is_none_or(|size| size >= download::MIN_MULTITHREAD_SIZE))
                 .threads(threads)
                 .on_progress(&mut progress_cb),
         )
@@ -1784,6 +1785,7 @@ pub async fn download_content_file(
         download::DownloadRequest::new(&request.url, &dest)
             .sha1(request.sha1.as_deref())
             .size(request.size)
+            .resume(request.size.is_none_or(|size| size >= download::MIN_MULTITHREAD_SIZE))
             .threads(threads)
             .on_progress(&mut progress_callback),
     )

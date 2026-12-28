@@ -13,8 +13,8 @@ export class VersionService extends Service {
   async repair(root: string, id: string) {
     const result = await this.ctx.downloads.installVersion(root, id, this.ctx.settings.current.downloadThreads);
     this.ctx.emit("game/repaired", root);
-    const check = await this.check(root, id).catch(() => null);
-    if (check?.missingCount) throw new Error("补全后仍缺少文件 " + check.missing.slice(0, 3).join("、"));
+    const check = await this.check(root, id);
+    if (check.missingCount) throw new Error("补全后仍缺少文件 " + check.missing.slice(0, 3).join("、"));
     return result;
   }
 

@@ -561,3 +561,141 @@ test("CerlUI themes provide valid light and dark palettes and handle legacy sett
     }
   }
 });
+
+test("missing client jar gets one repair, unrelated errors are never retried", async () => {
+  const { createLauncherKernel } = await import("./index.ts");
+  for (const [error, missing, expected] of [
+    ["[GAME_001] 客户端 jar 不存在", false, [1, 2]],
+    ["[GAME_001] 游戏依赖不完整", true, [1, 1]],
+    ["无法启动 Java", false, [0, 1]],
+  ] as const) {
+    let repairs = 0, launches = 0;
+    const ctx = createLauncherKernel({
+      async checkVersionFiles(_, versionId) {
+        const files = missing && !repairs ? ["missing.jar"] : [];
+        return { versionId, checked: 1, missingCount: files.length, missing: files };
+      },
+      async installVersion(_, versionId) {
+        repairs++;
+        return { versionId, versionType: "release", libraries: 1, assets: 0, javaMajor: 21 };
+      },
+      async launchGame() {
+        if (++launches === 1) throw new Error(error);
+        return 123;
+      },
+    });
+    await ctx.start();
+    try {
+      const result = await ctx.game.launch({ root: "fixture", versionId: "1.21", playerName: "Alex", memoryMb: 1024 });
+      assert.equal(result, expected[1] === 2);
+      assert.deepEqual([repairs, launches], expected);
+      if (!result) assert.equal(ctx.game.state.read().status, "idle");
+    } finally { await ctx.stop(); }
+  }
+});
+
+test("cancel during preflight prevents Java creation and permits a fresh launch", async () => {
+  const { createLauncherKernel } = await import("./index.ts");
+  let resume!: () => void;
+  const gate = new Promise<void>(resolve => { resume = resolve; });
+  let launches = 0;
+  const ctx = createLauncherKernel({
+    async checkVersionFiles(_, versionId) {
+      await gate;
+      return { versionId, checked: 1, missingCount: 0, missing: [] };
+    },
+    async launchGame() { return ++launches; },
+  });
+  await ctx.start();
+  const req = { root: "fixture", versionId: "1.21", playerName: "Alex", memoryMb: 1024 };
+  try {
+    const pending = ctx.game.launch(req);
+    await ctx.game.stopGame();
+    resume();
+    assert.equal(await pending, false);
+    assert.equal(launches, 0);
+    assert.equal(ctx.game.state.read().status, "idle");
+    assert.equal(await ctx.game.launch(req), true);
+    assert.equal(launches, 1);
+  } finally { await ctx.stop(); }
+});
+
+test("failed preflight or failed repair verification blocks spawning", async () => {
+  const { createLauncherKernel } = await import("./index.ts");
+  for (const repair of [false, true]) {
+    let launches = 0, checks = 0;
+    const ctx = createLauncherKernel({
+      async checkVersionFiles(_, versionId) {
+        if (++checks === 1 && repair) return { versionId, checked: 1, missingCount: 1, missing: ["a.jar"] };
+        throw new Error("read failed");
+      },
+      async installVersion(_, versionId) {
+        return { versionId, versionType: "release", libraries: 1, assets: 0, javaMajor: 21 };
+      },
+      async launchGame() { return ++launches; },
+    });
+    await ctx.start();
+    try {
+      assert.equal(await ctx.game.launch({ root: "fixture", versionId: "1.21", playerName: "Alex", memoryMb: 1024 }), false);
+      assert.equal(checks, repair ? 2 : 1);
+      assert.equal(launches, 0);
+      assert.equal(ctx.game.state.read().status, "idle");
+    } finally { await ctx.stop(); }
+  }
+});
+
+test("cancelling repair never aborts the shared download queue or launches Java", async () => {
+  const { createLauncherKernel } = await import("./index.ts");
+  let started!: () => void, resume!: () => void;
+  const entered = new Promise<void>(resolve => { started = resolve; });
+  const gate = new Promise<void>(resolve => { resume = resolve; });
+  const calls: string[] = [];
+  const ctx = createLauncherKernel({
+    async checkVersionFiles(_, versionId) {
+      const missing = calls.length ? [] : ["library.jar"];
+      return { versionId, checked: 1, missingCount: missing.length, missing };
+    },
+    async installVersion(_, versionId) {
+      calls.push("repair");
+      started();
+      await gate;
+      return { versionId, versionType: "release", libraries: 1, assets: 0, javaMajor: 21 };
+    },
+    async launchGame() { calls.push("launch"); return 1; },
+    async cancelInstall() { calls.push("cancel"); return true; },
+  });
+  await ctx.start();
+  try {
+    const pending = ctx.game.launch({ root: "fixture", versionId: "1.21", playerName: "Alex", memoryMb: 1024 });
+    await entered;
+    await ctx.game.stopGame();
+    resume();
+    assert.equal(await pending, false);
+    assert.deepEqual(calls, ["repair"]);
+    assert.equal(ctx.game.state.read().status, "idle");
+  } finally { await ctx.stop(); }
+});
+
+test("completion racing with pause leaves one successful history entry", async () => {
+  const { createLauncherKernel } = await import("./index.ts");
+  const errors: string[] = [];
+  let finish!: () => void;
+  const gate = new Promise<void>(resolve => { finish = resolve; });
+  const ctx = createLauncherKernel({
+    async installVersion(_, versionId) {
+      await gate;
+      return { versionId, versionType: "release", javaMajor: 21, libraries: 1, assets: 0 };
+    },
+    async cancelInstall() { finish(); return false; },
+  });
+  await ctx.start();
+  try {
+    ctx.notify.setSink(({ tone, title }) => { if (tone === "error") errors.push(title); });
+    ctx.settings.update({ gameRoot: "sandbox" });
+    const done = ctx.installQueue.enqueue({ edition: "java", versionId: "race" });
+    await ctx.installer.interrupt();
+    await done;
+    assert.deepEqual(errors, []);
+    assert.deepEqual(ctx.downloadHistory.records.read().map(record => record.status), ["completed"]);
+  } finally { finish(); await ctx.stop(); }
+});
